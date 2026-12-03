@@ -21,8 +21,8 @@ jobs:
       - name: go test
         run: go test ./...
 
-      - name: 构建 Windows amd64 可执行文件
-        run: go build -trimpath -ldflags "-s -w" -o MemoryOptimizer.exe .
+      - name: 构建 Windows amd64 可执行文件（GUI 子系统，双击无控制台窗口）
+        run: go build -trimpath -ldflags "-s -w -H=windowsgui" -o MemoryOptimizer.exe .
 
       - name: 生成 SHA256 校验
         run: |
