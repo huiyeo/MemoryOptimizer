@@ -13,6 +13,12 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: 换行符转为 LF，与 gofmt 的要求一致
+        run: |
+          Get-ChildItem -Recurse -Include *.go | ForEach-Object {
+            $text = [System.IO.File]::ReadAllText($_.FullName) -replace "`r`n", "`n"
+            [System.IO.File]::WriteAllText($_.FullName, $text)
+          }
       - name: gofmt
         run: |
           $unformatted = gofmt -l .

@@ -41,4 +41,11 @@ CI（`.github/workflows/ci.yml`）在 `windows-latest` 上执行同一组检查�
 
 ## 推送
 
-GitHub 的凭据助手是 `/D/DEVtools/GitHubCLI/gh.exe auth git-credential`，以可执行文件路径形式配置，不经过 shell。若推送报 `schannel` 或 `could not read Username`，先确认全局 `http.sslbackend=openssl` 与上述 helper 仍在。
+GitHub 的凭据助手是 `!gh auth git-credential`。这个 `!` 前缀由 Git 通过 `sh.exe` 执行，因此这个 shell 进程需要能创建管道：在 `danger-full-access` 策略下推送正常（凭据助手需要的 `gh` 在 PATH 上）；在 `workspace-write` 策略下 `sh.exe` 会以 `couldn't create signal pipe, Win32 error 5` 失败，改用一次性的 Authorization 头：
+
+```powershell
+$b64 = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$(gh auth token)"))
+git -c "credential.https://github.com.helper=" -c "http.extraHeader=Authorization: Basic $b64" push origin main
+```
+
+推送报 `schannel: AcquireCredentialsHandle failed` 时确认全局 `http.sslbackend=openssl` 仍在。
