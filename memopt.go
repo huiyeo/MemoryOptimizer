@@ -447,23 +447,40 @@ func kernelOutcome(succeeded int) KernelOutcome {
 	return KernelFailed
 }
 
-// RunMemoryOptimization executes the complete memory optimization routine.
-func RunMemoryOptimization() OptimizeResult {
-	return runMemoryOptimization(grantKernelPrivileges, callSystemInformation)
+// systemProbe is the seam around the external reads runMemoryOptimization needs:
+// a memory snapshot, the elevation check, and the working-set trim. Tests substitute
+// each so the top-level orchestration is verified without touching Win32.
+type systemProbe struct {
+	snapshot func() MemorySnapshot
+	elevated func() bool
+	trim     func() int
 }
 
-func runMemoryOptimization(privileges enablePrivileges, setInfo setSystemInformation) OptimizeResult {
-	before := getMemorySnapshot()
-	elevated := isElevated()
+func liveSystemProbe() systemProbe {
+	return systemProbe{
+		snapshot: getMemorySnapshot,
+		elevated: isElevated,
+		trim:     trimAllProcessWorkingSets,
+	}
+}
+
+// RunMemoryOptimization executes the complete memory optimization routine.
+func RunMemoryOptimization() OptimizeResult {
+	return runMemoryOptimization(grantKernelPrivileges, callSystemInformation, liveSystemProbe())
+}
+
+func runMemoryOptimization(privileges enablePrivileges, setInfo setSystemInformation, probe systemProbe) OptimizeResult {
+	before := probe.snapshot()
+	elevated := probe.elevated()
 
 	kernel := KernelSkipped
 	failures := []KernelFailure{}
 	if elevated {
 		kernel, failures = runKernelMemoryCleanup(privileges, setInfo)
 	}
-	trimmed := trimAllProcessWorkingSets()
+	trimmed := probe.trim()
 
-	after := getMemorySnapshot()
+	after := probe.snapshot()
 	freed := int64(after.AvailBytes) - int64(before.AvailBytes)
 
 	return OptimizeResult{

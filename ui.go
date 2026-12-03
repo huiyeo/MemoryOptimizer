@@ -175,6 +175,49 @@ func formatFreed(freed int64) string {
 	return formatBytes(uint64(freed))
 }
 
+// toastView is the pure presentation model for the completed-state toast card. It holds
+// only text and 0..1 bar fractions; paintToast turns it into pixels. Keeping the display
+// math here, off the real HDC, is what makes it testable.
+type toastView struct {
+	ModeDeep   bool
+	ModeLabel  string
+	Headline   string
+	Released   bool
+	BeforeFrac float64
+	AfterFrac  float64
+	Footer     string
+}
+
+func computeToastView(res OptimizeResult) toastView {
+	v := toastView{}
+	if res.Kernel == KernelCleaned {
+		v.ModeDeep = true
+		v.ModeLabel = "深度模式"
+	} else {
+		v.ModeLabel = "标准模式"
+	}
+	if res.FreedBytes >= 1024*1024 {
+		v.Released = true
+		v.Headline = "已释放 " + formatBytes(uint64(res.FreedBytes))
+	} else {
+		v.Headline = "内存已处于较佳状态"
+	}
+	v.BeforeFrac = clampPercent(res.Before.LoadPct)
+	v.AfterFrac = clampPercent(res.After.LoadPct)
+	v.Footer = fmt.Sprintf("占用 %d%% → %d%%   ·   可用 %s / %s",
+		res.Before.LoadPct, res.After.LoadPct,
+		formatBytes(res.After.AvailBytes), formatBytes(res.After.TotalBytes))
+	return v
+}
+
+// clampPercent turns a load percentage into a 0..1 fraction, capping at 100%.
+func clampPercent(p uint32) float64 {
+	if p > 100 {
+		p = 100
+	}
+	return float64(p) / 100
+}
+
 func makeFont(pt int32, weight int32) uintptr {
 	face, _ := syscall.UTF16PtrFromString("Microsoft YaHei UI")
 	height := -scale(pt)
@@ -318,10 +361,11 @@ func paintToast(hwnd uintptr) {
 		drawDot(memDC, padX+scale(5), padY+scale(9), scale(4), accentGreen)
 		drawText(memDC, "内存优化完成", rect{padX + scale(15), padY, w - scale(95), padY + scale(20)}, textPrimary, fHeader, dtLeft|dtVCenter|dtSingleLine)
 
-		modeText := "标准模式"
+		view := computeToastView(res)
+
+		modeText := view.ModeLabel
 		modeColor := textSecondary
-		if res.Kernel == KernelCleaned {
-			modeText = "深度模式"
+		if view.ModeDeep {
 			modeColor = accentGreen
 		}
 		badgeW := scale(64)
@@ -331,13 +375,10 @@ func paintToast(hwnd uintptr) {
 		drawText(memDC, modeText, rect{badgeLeft, padY, badgeLeft + badgeW, padY + badgeH}, modeColor, fBadge, dtCenter|dtVCenter|dtSingleLine)
 
 		// Headline: freed amount
-		var headline string
-		var headlineColor uint32 = accentGreen
-		if res.FreedBytes >= 1024*1024 {
-			headline = "已释放 " + formatBytes(uint64(res.FreedBytes))
-		} else {
-			headline = "内存已处于较佳状态"
-			headlineColor = accentCyan
+		headline := view.Headline
+		var headlineColor uint32 = accentCyan
+		if view.Released {
+			headlineColor = accentGreen
 		}
 		drawText(memDC, headline, rect{padX, padY + scale(26), w - padX, padY + scale(58)}, headlineColor, fBig, dtLeft|dtVCenter|dtSingleLine)
 
@@ -347,22 +388,13 @@ func paintToast(hwnd uintptr) {
 		barW := w - padX*2
 		drawRoundRect(memDC, padX, barTop, padX+barW, barTop+barH, barH, trackColor, 0, false)
 
-		beforePct := int32(res.Before.LoadPct)
-		afterPct := int32(res.After.LoadPct)
-		if beforePct > 100 {
-			beforePct = 100
-		}
-		if afterPct > 100 {
-			afterPct = 100
-		}
-
-		if beforePct > afterPct {
-			ghostW := barW * beforePct / 100
+		if view.BeforeFrac > view.AfterFrac {
+			ghostW := int32(float64(barW) * view.BeforeFrac)
 			if ghostW > barH {
 				drawRoundRect(memDC, padX, barTop, padX+ghostW, barTop+barH, barH, ghostBarColor, 0, false)
 			}
 		}
-		afterW := barW * afterPct / 100
+		afterW := int32(float64(barW) * view.AfterFrac)
 		if afterW > 0 {
 			if afterW < barH {
 				afterW = barH
@@ -371,13 +403,7 @@ func paintToast(hwnd uintptr) {
 		}
 
 		// Footer stats
-		footer := fmt.Sprintf("占用 %d%% → %d%%   ·   可用 %s / %s",
-			res.Before.LoadPct,
-			res.After.LoadPct,
-			formatBytes(res.After.AvailBytes),
-			formatBytes(res.After.TotalBytes),
-		)
-		drawText(memDC, footer, rect{padX, barTop + scale(14), w - padX, h - scale(10)}, textSecondary, fSub, dtLeft|dtVCenter|dtSingleLine)
+		drawText(memDC, view.Footer, rect{padX, barTop + scale(14), w - padX, h - scale(10)}, textSecondary, fSub, dtLeft|dtVCenter|dtSingleLine)
 	}
 
 	procBitBlt.Call(hdc, 0, 0, uintptr(w), uintptr(h), memDC, 0, 0, srccopy)
