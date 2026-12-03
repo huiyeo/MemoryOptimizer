@@ -4,15 +4,7 @@ Windows 内存优化工具，使用 Go 编写，直接调用 Windows API 完成�
 
 ## 构建
 
-```
-go build -ldflags="-H windowsgui" .
-```
-
-`rsrc` 工具生成 `resource.syso`（已列入 `.gitignore`，构建前需要重新生成）：
-
-```
-rsrc -manifest app.manifest -ico app.ico
-```
+`go` 不在 PATH，工具链在 `D:\DEVtools\go-toolchain\go\bin`。构建、检查与推送的具体命令见 `docs/agents/build.md`。
 
 ## Agent skills
 

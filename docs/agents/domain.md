@@ -32,4 +32,4 @@ Single-context repo：
 
 如果你的输出与现有 ADR 矛盾，明确指出，而不是静默覆盖：
 
-> _Contradicts ADR-0007 (event-sourced orders), but worth reopening because…_
+> _Contradicts ADR-0002（内核清理不做步骤声明），但值得重新打开，因为长期运行的清理现在需要逐步骤进度。_
