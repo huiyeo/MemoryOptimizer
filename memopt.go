@@ -12,20 +12,20 @@ var (
 	modAdvapi32 = syscall.NewLazyDLL("advapi32.dll")
 	modShell32  = syscall.NewLazyDLL("shell32.dll")
 
-	procGlobalMemoryStatusEx      = modKernel32.NewProc("GlobalMemoryStatusEx")
-	procCreateToolhelp32Snapshot  = modKernel32.NewProc("CreateToolhelp32Snapshot")
-	procProcess32FirstW           = modKernel32.NewProc("Process32FirstW")
-	procProcess32NextW            = modKernel32.NewProc("Process32NextW")
-	procOpenProcess               = modKernel32.NewProc("OpenProcess")
-	procCloseHandle               = modKernel32.NewProc("CloseHandle")
-	procGetCurrentProcess         = modKernel32.NewProc("GetCurrentProcess")
-	procEmptyWorkingSet           = modPsapi.NewProc("EmptyWorkingSet")
-	procNtSetSystemInformation    = modNtdll.NewProc("NtSetSystemInformation")
-	procOpenProcessToken          = modAdvapi32.NewProc("OpenProcessToken")
-	procLookupPrivilegeValueW     = modAdvapi32.NewProc("LookupPrivilegeValueW")
-	procAdjustTokenPrivileges     = modAdvapi32.NewProc("AdjustTokenPrivileges")
-	procGetTokenInformation       = modAdvapi32.NewProc("GetTokenInformation")
-	procShellExecuteW             = modShell32.NewProc("ShellExecuteW")
+	procGlobalMemoryStatusEx     = modKernel32.NewProc("GlobalMemoryStatusEx")
+	procCreateToolhelp32Snapshot = modKernel32.NewProc("CreateToolhelp32Snapshot")
+	procProcess32FirstW          = modKernel32.NewProc("Process32FirstW")
+	procProcess32NextW           = modKernel32.NewProc("Process32NextW")
+	procOpenProcess              = modKernel32.NewProc("OpenProcess")
+	procCloseHandle              = modKernel32.NewProc("CloseHandle")
+	procGetCurrentProcess        = modKernel32.NewProc("GetCurrentProcess")
+	procEmptyWorkingSet          = modPsapi.NewProc("EmptyWorkingSet")
+	procNtSetSystemInformation   = modNtdll.NewProc("NtSetSystemInformation")
+	procOpenProcessToken         = modAdvapi32.NewProc("OpenProcessToken")
+	procLookupPrivilegeValueW    = modAdvapi32.NewProc("LookupPrivilegeValueW")
+	procAdjustTokenPrivileges    = modAdvapi32.NewProc("AdjustTokenPrivileges")
+	procGetTokenInformation      = modAdvapi32.NewProc("GetTokenInformation")
+	procShellExecuteW            = modShell32.NewProc("ShellExecuteW")
 )
 
 const (
@@ -46,10 +46,15 @@ const (
 	systemCombinePhysicalMemoryInformation = 130
 
 	// SYSTEM_MEMORY_LIST_COMMAND values
-	memoryEmptyWorkingSets              int32 = 2
-	memoryFlushModifiedList             int32 = 3
-	memoryPurgeStandbyList              int32 = 4
-	memoryPurgeLowPriorityStandbyList   int32 = 5
+	memoryEmptyWorkingSets            int32 = 2
+	memoryFlushModifiedList           int32 = 3
+	memoryPurgeStandbyList            int32 = 4
+	memoryPurgeLowPriorityStandbyList int32 = 5
+
+	// AdjustTokenPrivileges reports this when the token does not hold the privilege.
+	errNotAllAssigned = 1300
+	// ERROR_INVALID_NAME, reported for a privilege name that is not a valid wide string.
+	errorInvalidName = 123
 )
 
 type memoryStatusEx struct {
@@ -118,14 +123,78 @@ type MemorySnapshot struct {
 	LoadPct    uint32
 }
 
+// KernelOutcome is the overall result of the kernel memory cleanup.
+type KernelOutcome uint8
+
+const (
+	// KernelSkipped means the process is not elevated and cleanup never ran.
+	KernelSkipped KernelOutcome = iota
+	// KernelFailed means cleanup ran and every step failed.
+	KernelFailed
+	// KernelCleaned means cleanup ran and at least one step succeeded.
+	KernelCleaned
+)
+
+func (o KernelOutcome) String() string {
+	switch o {
+	case KernelSkipped:
+		return "skipped"
+	case KernelFailed:
+		return "failed"
+	case KernelCleaned:
+		return "cleaned"
+	}
+	return "unknown"
+}
+
+// KernelStep identifies one step of the kernel memory cleanup.
+type KernelStep uint8
+
+const (
+	stepReleasePrivileges KernelStep = iota
+	stepEmptyWorkingSets
+	stepFlushFileCache
+	stepFlushModifiedList
+	stepPurgeStandbyList
+	stepPurgeLowPriorityStandbyList
+	stepCombinePhysicalMemory
+)
+
+func (s KernelStep) String() string {
+	switch s {
+	case stepReleasePrivileges:
+		return "privileges"
+	case stepEmptyWorkingSets:
+		return "empty-working-sets"
+	case stepFlushFileCache:
+		return "flush-file-cache"
+	case stepFlushModifiedList:
+		return "flush-modified-list"
+	case stepPurgeStandbyList:
+		return "purge-standby-list"
+	case stepPurgeLowPriorityStandbyList:
+		return "purge-low-priority-standby-list"
+	case stepCombinePhysicalMemory:
+		return "combine-physical-memory"
+	}
+	return "unknown"
+}
+
+// KernelFailure records why one step of the kernel memory cleanup failed.
+type KernelFailure struct {
+	Step   KernelStep
+	Status uintptr
+}
+
 // OptimizeResult holds before/after results of memory optimization.
 type OptimizeResult struct {
-	Before        MemorySnapshot
-	After         MemorySnapshot
-	FreedBytes    int64
-	Elevated      bool
-	TrimmedProcs  int
-	KernelCleaned bool
+	Before       MemorySnapshot
+	After        MemorySnapshot
+	FreedBytes   int64
+	Elevated     bool
+	TrimmedProcs int
+	Kernel       KernelOutcome
+	KernelFails  []KernelFailure
 }
 
 func getMemorySnapshot() MemorySnapshot {
@@ -168,23 +237,26 @@ func isElevated() bool {
 	return r != 0 && elevation != 0
 }
 
-func enablePrivilege(name string) bool {
+// enableTokenPrivilege asks the process token for one privilege and reports whether the
+// token now holds it. AdjustTokenPrivileges returns non-zero even when it assigns nothing,
+// so the decision needs GetLastError: only ERROR_SUCCESS means granted.
+func enableTokenPrivilege(name string) (bool, uintptr) {
 	hProc, _, _ := procGetCurrentProcess.Call()
 	var token uintptr
 	r, _, _ := procOpenProcessToken.Call(hProc, tokenAdjustPrivileges|tokenQuery, uintptr(unsafe.Pointer(&token)))
 	if r == 0 {
-		return false
+		return false, uintptr(windowsLastError())
 	}
 	defer procCloseHandle.Call(token)
 
 	namePtr, err := syscall.UTF16PtrFromString(name)
 	if err != nil {
-		return false
+		return false, errorInvalidName
 	}
 	var id luid
 	r, _, _ = procLookupPrivilegeValueW.Call(0, uintptr(unsafe.Pointer(namePtr)), uintptr(unsafe.Pointer(&id)))
 	if r == 0 {
-		return false
+		return false, uintptr(windowsLastError())
 	}
 
 	tp := tokenPrivileges{
@@ -201,7 +273,44 @@ func enablePrivilege(name string) bool {
 		0,
 		0,
 	)
-	return r != 0
+	if r == 0 {
+		return false, uintptr(windowsLastError())
+	}
+	if errno := windowsLastError(); errno != 0 {
+		return false, uintptr(errno)
+	}
+	return true, 0
+}
+
+// windowsLastError reads the calling thread's last error; syscall.Errno(0) means no error.
+func windowsLastError() syscall.Errno {
+	err := syscall.GetLastError()
+	if err == nil {
+		return 0
+	}
+	return err.(syscall.Errno)
+}
+
+// enablePrivileges is the seam tests use to decide which privileges a token holds.
+// kernelPrivileges are the privileges a successful kernel memory cleanup needs.
+type enablePrivileges func(names []string) []KernelFailure
+
+var kernelPrivileges = []string{
+	"SeDebugPrivilege",
+	"SeProfileSingleProcessPrivilege",
+	"SeIncreaseQuotaPrivilege",
+}
+
+// grantKernelPrivileges enables every privilege in kernelPrivileges and records the
+// privileges the token did not receive. An empty result means all are granted.
+func grantKernelPrivileges(names []string) []KernelFailure {
+	failures := []KernelFailure{}
+	for _, name := range names {
+		if granted, status := enableTokenPrivilege(name); !granted {
+			failures = append(failures, KernelFailure{Step: stepReleasePrivileges, Status: status})
+		}
+	}
+	return failures
 }
 
 func relaunchElevated(exePath string, args string) bool {
@@ -261,21 +370,28 @@ func trimAllProcessWorkingSets() int {
 	return trimmed
 }
 
-func runKernelMemoryCleanup() bool {
-	enablePrivilege("SeDebugPrivilege")
-	enablePrivilege("SeProfileSingleProcessPrivilege")
-	enablePrivilege("SeIncreaseQuotaPrivilege")
+// setSystemInformation is the seam around one NtSetSystemInformation call. It returns the
+// NTSTATUS of the call.
+type setSystemInformation func(infoClass uintptr, buf unsafe.Pointer, size uintptr) uintptr
 
-	anyOK := false
+func callSystemInformation(infoClass uintptr, buf unsafe.Pointer, size uintptr) uintptr {
+	status, _, _ := procNtSetSystemInformation.Call(infoClass, uintptr(buf), size)
+	return status
+}
+
+// runKernelMemoryCleanup enables the kernel privileges and runs every kernel memory step.
+// A failing step does not stop the remaining steps: each outcome is recorded so callers can
+// tell "nothing left to clean" from "cleaning was refused".
+func runKernelMemoryCleanup(privileges enablePrivileges, setInfo setSystemInformation) (KernelOutcome, []KernelFailure) {
+	failures := append([]KernelFailure{}, privileges(kernelPrivileges)...)
+	succeeded := 0
 
 	// 1. Empty working sets of all user & system processes
-	cmd := memoryEmptyWorkingSets
-	if st, _, _ := procNtSetSystemInformation.Call(
-		systemMemoryListInformation,
-		uintptr(unsafe.Pointer(&cmd)),
-		unsafe.Sizeof(cmd),
-	); st == 0 {
-		anyOK = true
+	memoryCmd := memoryEmptyWorkingSets
+	if status := setInfo(systemMemoryListInformation, unsafe.Pointer(&memoryCmd), unsafe.Sizeof(memoryCmd)); status == 0 {
+		succeeded++
+	} else {
+		failures = append(failures, KernelFailure{Step: stepEmptyWorkingSets, Status: status})
 	}
 
 	// 2. Flush system file cache
@@ -283,65 +399,67 @@ func runKernelMemoryCleanup() bool {
 		MinimumWorkingSet: ^uintptr(0),
 		MaximumWorkingSet: ^uintptr(0),
 	}
-	if st, _, _ := procNtSetSystemInformation.Call(
-		systemFileCacheInformation,
-		uintptr(unsafe.Pointer(&cacheInfo)),
-		unsafe.Sizeof(cacheInfo),
-	); st == 0 {
-		anyOK = true
+	if status := setInfo(systemFileCacheInformation, unsafe.Pointer(&cacheInfo), unsafe.Sizeof(cacheInfo)); status == 0 {
+		succeeded++
+	} else {
+		failures = append(failures, KernelFailure{Step: stepFlushFileCache, Status: status})
 	}
 
 	// 3. Flush modified page list
-	cmd = memoryFlushModifiedList
-	if st, _, _ := procNtSetSystemInformation.Call(
-		systemMemoryListInformation,
-		uintptr(unsafe.Pointer(&cmd)),
-		unsafe.Sizeof(cmd),
-	); st == 0 {
-		anyOK = true
+	memoryCmd = memoryFlushModifiedList
+	if status := setInfo(systemMemoryListInformation, unsafe.Pointer(&memoryCmd), unsafe.Sizeof(memoryCmd)); status == 0 {
+		succeeded++
+	} else {
+		failures = append(failures, KernelFailure{Step: stepFlushModifiedList, Status: status})
 	}
 
 	// 4. Purge standby list
-	cmd = memoryPurgeStandbyList
-	if st, _, _ := procNtSetSystemInformation.Call(
-		systemMemoryListInformation,
-		uintptr(unsafe.Pointer(&cmd)),
-		unsafe.Sizeof(cmd),
-	); st == 0 {
-		anyOK = true
+	memoryCmd = memoryPurgeStandbyList
+	if status := setInfo(systemMemoryListInformation, unsafe.Pointer(&memoryCmd), unsafe.Sizeof(memoryCmd)); status == 0 {
+		succeeded++
+	} else {
+		failures = append(failures, KernelFailure{Step: stepPurgeStandbyList, Status: status})
 	}
 
 	// 5. Purge low-priority standby list
-	cmd = memoryPurgeLowPriorityStandbyList
-	if st, _, _ := procNtSetSystemInformation.Call(
-		systemMemoryListInformation,
-		uintptr(unsafe.Pointer(&cmd)),
-		unsafe.Sizeof(cmd),
-	); st == 0 {
-		anyOK = true
+	memoryCmd = memoryPurgeLowPriorityStandbyList
+	if status := setInfo(systemMemoryListInformation, unsafe.Pointer(&memoryCmd), unsafe.Sizeof(memoryCmd)); status == 0 {
+		succeeded++
+	} else {
+		failures = append(failures, KernelFailure{Step: stepPurgeLowPriorityStandbyList, Status: status})
 	}
 
 	// 6. Combine duplicate physical memory pages (Windows 10+)
 	var combineInfo memoryCombineInfoEx
-	if st, _, _ := procNtSetSystemInformation.Call(
-		systemCombinePhysicalMemoryInformation,
-		uintptr(unsafe.Pointer(&combineInfo)),
-		unsafe.Sizeof(combineInfo),
-	); st == 0 {
-		anyOK = true
+	if status := setInfo(systemCombinePhysicalMemoryInformation, unsafe.Pointer(&combineInfo), unsafe.Sizeof(combineInfo)); status == 0 {
+		succeeded++
+	} else {
+		failures = append(failures, KernelFailure{Step: stepCombinePhysicalMemory, Status: status})
 	}
 
-	return anyOK
+	return kernelOutcome(succeeded), failures
+}
+
+func kernelOutcome(succeeded int) KernelOutcome {
+	if succeeded > 0 {
+		return KernelCleaned
+	}
+	return KernelFailed
 }
 
 // RunMemoryOptimization executes the complete memory optimization routine.
 func RunMemoryOptimization() OptimizeResult {
+	return runMemoryOptimization(grantKernelPrivileges, callSystemInformation)
+}
+
+func runMemoryOptimization(privileges enablePrivileges, setInfo setSystemInformation) OptimizeResult {
 	before := getMemorySnapshot()
 	elevated := isElevated()
 
-	kernelCleaned := false
+	kernel := KernelSkipped
+	failures := []KernelFailure{}
 	if elevated {
-		kernelCleaned = runKernelMemoryCleanup()
+		kernel, failures = runKernelMemoryCleanup(privileges, setInfo)
 	}
 	trimmed := trimAllProcessWorkingSets()
 
@@ -349,11 +467,12 @@ func RunMemoryOptimization() OptimizeResult {
 	freed := int64(after.AvailBytes) - int64(before.AvailBytes)
 
 	return OptimizeResult{
-		Before:        before,
-		After:         after,
-		FreedBytes:    freed,
-		Elevated:      elevated,
-		TrimmedProcs:  trimmed,
-		KernelCleaned: kernelCleaned,
+		Before:       before,
+		After:        after,
+		FreedBytes:   freed,
+		Elevated:     elevated,
+		TrimmedProcs: trimmed,
+		Kernel:       kernel,
+		KernelFails:  failures,
 	}
 }

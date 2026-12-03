@@ -56,35 +56,35 @@ var (
 )
 
 const (
-	wsPopup            = 0x80000000
-	wsExTopmost        = 0x00000008
-	wsExToolWindow     = 0x00000080
-	wsExLayered        = 0x00080000
-	wsExNoActivate     = 0x08000000
-	swShowNoActivate   = 4
-	lwaAlpha           = 0x00000002
-	spiGetWorkArea     = 0x0030
-	idcHand            = 32649
-	srccopy            = 0x00CC0020
-	transparentBkMode  = 1
-	psSolid            = 0
-	psNull             = 5
-	dtLeft             = 0x00000000
-	dtRight            = 0x00000002
-	dtCenter           = 0x00000001
-	dtVCenter          = 0x00000004
-	dtSingleLine       = 0x00000020
-	dtNoPrefix         = 0x00000800
-	cleartypeQuality   = 5
-	defaultCharset     = 1
+	wsPopup           = 0x80000000
+	wsExTopmost       = 0x00000008
+	wsExToolWindow    = 0x00000080
+	wsExLayered       = 0x00080000
+	wsExNoActivate    = 0x08000000
+	swShowNoActivate  = 4
+	lwaAlpha          = 0x00000002
+	spiGetWorkArea    = 0x0030
+	idcHand           = 32649
+	srccopy           = 0x00CC0020
+	transparentBkMode = 1
+	psSolid           = 0
+	psNull            = 5
+	dtLeft            = 0x00000000
+	dtRight           = 0x00000002
+	dtCenter          = 0x00000001
+	dtVCenter         = 0x00000004
+	dtSingleLine      = 0x00000020
+	dtNoPrefix        = 0x00000800
+	cleartypeQuality  = 5
+	defaultCharset    = 1
 
-	wmDestroy     = 0x0002
-	wmPaint       = 0x000F
-	wmEraseBkgnd  = 0x0014
-	wmTimer       = 0x0113
-	wmLButtonUp   = 0x0202
-	wmRButtonUp   = 0x0205
-	wmAppDone     = 0x8001
+	wmDestroy    = 0x0002
+	wmPaint      = 0x000F
+	wmEraseBkgnd = 0x0014
+	wmTimer      = 0x0113
+	wmLButtonUp  = 0x0202
+	wmRButtonUp  = 0x0205
+	wmAppDone    = 0x8001
 
 	timerAnimID = 1
 	timerHoldID = 2
@@ -112,11 +112,11 @@ type msg struct {
 }
 
 type paintStruct struct {
-	Hdc        uintptr
-	FErase     int32
-	RcPaint    rect
-	FRestore   int32
-	FIncUpdate int32
+	Hdc         uintptr
+	FErase      int32
+	RcPaint     rect
+	FRestore    int32
+	FIncUpdate  int32
 	RgbReserved [32]byte
 }
 
@@ -136,14 +136,14 @@ type wndClassExW struct {
 }
 
 type toastState struct {
-	hwnd       uintptr
-	dpi        int32
-	done       bool
-	result     OptimizeResult
-	alpha      int32
-	fadingOut  bool
-	animTick   int32
-	holdTicks  int32
+	hwnd      uintptr
+	dpi       int32
+	done      bool
+	result    OptimizeResult
+	alpha     int32
+	fadingOut bool
+	animTick  int32
+	holdTicks int32
 }
 
 var appToast toastState
@@ -165,6 +165,14 @@ func formatBytes(b uint64) string {
 		return fmt.Sprintf("%.2f GB", float64(b)/float64(gb))
 	}
 	return fmt.Sprintf("%.0f MB", float64(b)/float64(mb))
+}
+
+// formatFreed renders a freed-byte delta; the delta is negative when nothing was released.
+func formatFreed(freed int64) string {
+	if freed < 0 {
+		return formatBytes(0)
+	}
+	return formatBytes(uint64(freed))
 }
 
 func makeFont(pt int32, weight int32) uintptr {
@@ -312,7 +320,7 @@ func paintToast(hwnd uintptr) {
 
 		modeText := "标准模式"
 		modeColor := textSecondary
-		if res.Elevated && res.KernelCleaned {
+		if res.Kernel == KernelCleaned {
 			modeText = "深度模式"
 			modeColor = accentGreen
 		}

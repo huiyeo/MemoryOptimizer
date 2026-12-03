@@ -61,14 +61,13 @@ func main() {
 
 	if cliMode {
 		res := RunMemoryOptimization()
-		fmt.Printf("Mode: elevated=%v kernel=%v trimmed=%d\n", res.Elevated, res.KernelCleaned, res.TrimmedProcs)
+		fmt.Printf("Mode: elevated=%v kernel=%s trimmed=%d\n", res.Elevated, res.Kernel, res.TrimmedProcs)
+		for _, failure := range res.KernelFails {
+			fmt.Printf("Kernel fail: %s (%#x)\n", failure.Step, failure.Status)
+		}
 		fmt.Printf("Before: %d%% (%s avail / %s total)\n", res.Before.LoadPct, formatBytes(res.Before.AvailBytes), formatBytes(res.Before.TotalBytes))
 		fmt.Printf("After:  %d%% (%s avail / %s total)\n", res.After.LoadPct, formatBytes(res.After.AvailBytes), formatBytes(res.After.TotalBytes))
-		if res.FreedBytes >= 0 {
-			fmt.Printf("Freed:  %s\n", formatBytes(uint64(res.FreedBytes)))
-		} else {
-			fmt.Printf("Freed:  0 MB\n")
-		}
+		fmt.Printf("Freed:  %s\n", formatFreed(res.FreedBytes))
 		return
 	}
 
