@@ -32,6 +32,10 @@ func TestProcessGuardListProtectsCoreSelfAndUserEntries(t *testing.T) {
 	if guard.IsProtected(normal, 900, 0, false) {
 		t.Fatalf("expected normal process %+v not to be protected", normal)
 	}
+	svchost := ProcessInfo{PID: 2001, Name: "svchost.exe"}
+	if guard.IsProtected(svchost, 900, 0, false) {
+		t.Fatalf("expected svchost.exe not to be in immutable core protected list (ADR-0006)")
+	}
 }
 
 func TestForegroundProtectionByTierAndTrigger(t *testing.T) {
@@ -49,8 +53,8 @@ func TestForegroundProtectionByTierAndTrigger(t *testing.T) {
 		{"auto light protects fg", TierLight, TriggerAuto, false},
 		{"auto balanced protects fg", TierBalanced, TriggerAuto, false},
 		{"auto aggressive protects fg", TierAggressive, TriggerAuto, false},
-		{"manual light protects fg", TierLight, TriggerManual, false},
-		{"manual balanced protects fg", TierBalanced, TriggerManual, false},
+		{"manual light trims fg", TierLight, TriggerManual, true},
+		{"manual balanced trims fg", TierBalanced, TriggerManual, true},
 		{"manual aggressive trims fg", TierAggressive, TriggerManual, true},
 	}
 
@@ -66,11 +70,11 @@ func TestForegroundProtectionByTierAndTrigger(t *testing.T) {
 				MinWorkingSetBytes: 16 * 1024 * 1024,
 				Workers:            2,
 				Guard:              guard,
-			}, func(pid uint32) bool {
+			}, func(pid uint32, minWS uint64) (bool, bool) {
 				mu.Lock()
 				trimmedPIDs[pid] = true
 				mu.Unlock()
-				return true
+				return true, false
 			})
 
 			if trimmedPIDs[fg.PID] != tc.wantFgTrimed {
@@ -114,11 +118,11 @@ func TestMinWorkingSetThresholdAndConcurrency(t *testing.T) {
 		MinWorkingSetBytes: 16 * mb,
 		Workers:            4,
 		Guard:              NewProcessGuardList(nil),
-	}, func(pid uint32) bool {
+	}, func(pid uint32, minWS uint64) (bool, bool) {
 		mu.Lock()
 		seen[pid] = true
 		mu.Unlock()
-		return true
+		return true, false
 	})
 
 	if seen[10] {
@@ -144,18 +148,18 @@ func TestMinWorkingSetThresholdAndConcurrency(t *testing.T) {
 		MinWorkingSetBytes: 16 * mb,
 		Workers:            4,
 		Guard:              NewProcessGuardList(nil),
-	}, func(pid uint32) bool {
+	}, func(pid uint32, minWS uint64) (bool, bool) {
 		mu.Lock()
 		seenAgg[pid] = true
 		mu.Unlock()
-		return true
+		return true, false
 	})
 	if !seenAgg[11] || trimmedAgg != 42 || skippedAgg != 1 {
 		t.Fatalf("aggressive trimmed/skipped = %d/%d (small=%v), want 42/1/true", trimmedAgg, skippedAgg, seenAgg[11])
 	}
 }
 
-func TestLazyQueryWorkingSetSkipsProtectedAndAggressive(t *testing.T) {
+func TestSingleCallbackPassesThresholdOnlyForNonAggressive(t *testing.T) {
 	const mb = 1024 * 1024
 	procs := []ProcessInfo{
 		{PID: 10, Name: "dwm.exe"},
@@ -164,44 +168,37 @@ func TestLazyQueryWorkingSetSkipsProtectedAndAggressive(t *testing.T) {
 	}
 
 	var mu sync.Mutex
-	queried := map[uint32]bool{}
-	trimmed := map[uint32]bool{}
+	seenMinWS := map[uint32]uint64{}
 	trimCount, skipCount := TrimProcessesConcurrently(procs, TrimOptions{
 		Tier:               TierBalanced,
 		Trigger:            TriggerManual,
 		SelfPID:            1,
 		ForegroundPID:      2,
 		MinWorkingSetBytes: 16 * mb,
-		Workers:            2,
+		Workers:            0, // default 8
 		Guard:              NewProcessGuardList(nil),
-		QueryWorkingSet: func(pid uint32) uint64 {
-			mu.Lock()
-			queried[pid] = true
-			mu.Unlock()
-			if pid == 20 {
-				return 4 * mb
-			}
-			return 64 * mb
-		},
-	}, func(pid uint32) bool {
+	}, func(pid uint32, minWS uint64) (bool, bool) {
 		mu.Lock()
-		trimmed[pid] = true
+		seenMinWS[pid] = minWS
 		mu.Unlock()
-		return true
+		if pid == 20 && minWS > 0 {
+			return false, true
+		}
+		return true, false
 	})
 
-	if queried[10] {
-		t.Fatalf("protected dwm.exe must never trigger QueryWorkingSet")
+	if _, called := seenMinWS[10]; called {
+		t.Fatalf("protected dwm.exe must never be passed to trim callback")
 	}
-	if !queried[20] || !queried[30] {
-		t.Fatalf("expected non-protected processes 20 and 30 to query working set, got %v", queried)
+	if seenMinWS[20] != 16*mb || seenMinWS[30] != 16*mb {
+		t.Fatalf("expected Balanced to pass 16MB threshold, got %v", seenMinWS)
 	}
-	if trimmed[20] || !trimmed[30] || trimCount != 1 || skipCount != 2 {
-		t.Fatalf("trimmed=%v trimCount=%d skipCount=%d, want only PID 30 trimmed (1/2)", trimmed, trimCount, skipCount)
+	if trimCount != 1 || skipCount != 2 {
+		t.Fatalf("trimCount/skipCount = %d/%d, want 1/2", trimCount, skipCount)
 	}
 
-	// TierAggressive must never query working set.
-	queriedAgg := map[uint32]bool{}
+	// TierAggressive must pass minWS == 0.
+	seenAgg := map[uint32]uint64{}
 	trimAgg, skipAgg := TrimProcessesConcurrently(procs, TrimOptions{
 		Tier:               TierAggressive,
 		Trigger:            TriggerManual,
@@ -210,19 +207,13 @@ func TestLazyQueryWorkingSetSkipsProtectedAndAggressive(t *testing.T) {
 		MinWorkingSetBytes: 16 * mb,
 		Workers:            2,
 		Guard:              NewProcessGuardList(nil),
-		QueryWorkingSet: func(pid uint32) uint64 {
-			mu.Lock()
-			queriedAgg[pid] = true
-			mu.Unlock()
-			return 4 * mb
-		},
-	}, func(pid uint32) bool {
-		return true
+	}, func(pid uint32, minWS uint64) (bool, bool) {
+		mu.Lock()
+		seenAgg[pid] = minWS
+		mu.Unlock()
+		return true, false
 	})
-	if len(queriedAgg) != 0 {
-		t.Fatalf("TierAggressive must not query working set, got %v", queriedAgg)
-	}
-	if trimAgg != 2 || skipAgg != 1 {
-		t.Fatalf("TierAggressive trim/skip = %d/%d, want 2/1", trimAgg, skipAgg)
+	if seenAgg[20] != 0 || seenAgg[30] != 0 || trimAgg != 2 || skipAgg != 1 {
+		t.Fatalf("aggressive seen=%v trim/skip=%d/%d, want minWS=0 and 2/1", seenAgg, trimAgg, skipAgg)
 	}
 }

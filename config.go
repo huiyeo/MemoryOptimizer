@@ -50,7 +50,7 @@ func DefaultConfig() Config {
 		LowYieldMinDropPct:    2,
 		ResetLoadPct:          70,
 		MinWorkingSetMB:       16,
-		TrimWorkers:           4,
+		TrimWorkers:           8,
 		RespectFullscreen:     true,
 		ProtectedProcesses:    []string{},
 	}

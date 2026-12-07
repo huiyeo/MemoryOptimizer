@@ -3,12 +3,14 @@ package main
 import "unsafe"
 
 const (
-	// NtSetSystemInformation classes (same core Windows APIs as PCL2 / PCL2-CE MemSwapService)
-	systemFileCacheInformation             = 21
-	systemMemoryListInformation            = 80
-	systemCombinePhysicalMemoryInformation = 130
+	// NtSetSystemInformation classes (same core Windows APIs as PCL2 / Mem Reduct)
+	systemFileCacheInformation              = 21
+	systemMemoryListInformation             = 80
+	systemCombinePhysicalMemoryInformation  = 130
+	systemRegistryReconciliationInformation = 155
 
 	// SYSTEM_MEMORY_LIST_COMMAND values
+	memoryEmptyWorkingSets            int32 = 2
 	memoryFlushModifiedList           int32 = 3
 	memoryPurgeStandbyList            int32 = 4
 	memoryPurgeLowPriorityStandbyList int32 = 5
@@ -74,7 +76,9 @@ type KernelStep uint8
 
 const (
 	stepReleasePrivileges KernelStep = iota
+	stepEmptyWorkingSets
 	stepFlushFileCache
+	stepFlushRegistryCache
 	stepFlushModifiedList
 	stepPurgeStandbyList
 	stepPurgeLowPriorityStandbyList
@@ -85,8 +89,12 @@ func (s KernelStep) String() string {
 	switch s {
 	case stepReleasePrivileges:
 		return "privileges"
+	case stepEmptyWorkingSets:
+		return "empty-working-sets"
 	case stepFlushFileCache:
 		return "flush-file-cache"
+	case stepFlushRegistryCache:
+		return "flush-registry-cache"
 	case stepFlushModifiedList:
 		return "flush-modified-list"
 	case stepPurgeStandbyList:
@@ -145,7 +153,7 @@ type setSystemInformation func(infoClass uintptr, buf unsafe.Pointer, size uintp
 
 // runKernelSteps runs the kernel cleanup steps matching tier.
 // A failing step does not stop the remaining steps so failures remain observable.
-func runKernelSteps(tier CleanupTier, setInfo setSystemInformation) (KernelOutcome, []KernelFailure) {
+func runKernelSteps(tier CleanupTier, includeGlobalEmptyWS bool, settle func(), setInfo setSystemInformation) (KernelOutcome, []KernelFailure) {
 	failures := []KernelFailure{}
 	succeeded := 0
 
@@ -157,29 +165,45 @@ func runKernelSteps(tier CleanupTier, setInfo setSystemInformation) (KernelOutco
 		}
 	}
 
+	if includeGlobalEmptyWS {
+		cmd := memoryEmptyWorkingSets
+		runStep(stepEmptyWorkingSets, systemMemoryListInformation, unsafe.Pointer(&cmd), unsafe.Sizeof(cmd))
+	}
+
 	if tier == TierBalanced || tier == TierAggressive {
 		cacheInfo := systemFileCacheInfo{
 			MinimumWorkingSet: ^uintptr(0),
 			MaximumWorkingSet: ^uintptr(0),
 		}
 		runStep(stepFlushFileCache, systemFileCacheInformation, unsafe.Pointer(&cacheInfo), unsafe.Sizeof(cacheInfo))
+		runStep(stepFlushRegistryCache, systemRegistryReconciliationInformation, nil, 0)
+
+		cmd := memoryFlushModifiedList
+		runStep(stepFlushModifiedList, systemMemoryListInformation, unsafe.Pointer(&cmd), unsafe.Sizeof(cmd))
 	}
 
 	if tier == TierAggressive {
-		cmd := memoryFlushModifiedList
-		runStep(stepFlushModifiedList, systemMemoryListInformation, unsafe.Pointer(&cmd), unsafe.Sizeof(cmd))
-
-		cmd = memoryPurgeStandbyList
+		cmd := memoryPurgeStandbyList
 		runStep(stepPurgeStandbyList, systemMemoryListInformation, unsafe.Pointer(&cmd), unsafe.Sizeof(cmd))
 	} else {
 		// Light and Balanced only purge the low-priority standby list, avoiding eviction of hot standby pages.
-		// Aggressive skips this step because full PurgeStandbyList already clears all priorities.
 		cmd := memoryPurgeLowPriorityStandbyList
 		runStep(stepPurgeLowPriorityStandbyList, systemMemoryListInformation, unsafe.Pointer(&cmd), unsafe.Sizeof(cmd))
 	}
 
 	var combineInfo memoryCombineInfoEx
 	runStep(stepCombinePhysicalMemory, systemCombinePhysicalMemoryInformation, unsafe.Pointer(&combineInfo), unsafe.Sizeof(combineInfo))
+
+	if tier == TierAggressive {
+		if settle != nil {
+			settle()
+		}
+		cmd := memoryFlushModifiedList
+		runStep(stepFlushModifiedList, systemMemoryListInformation, unsafe.Pointer(&cmd), unsafe.Sizeof(cmd))
+
+		cmd = memoryPurgeStandbyList
+		runStep(stepPurgeStandbyList, systemMemoryListInformation, unsafe.Pointer(&cmd), unsafe.Sizeof(cmd))
+	}
 
 	return kernelOutcome(succeeded), failures
 }
@@ -196,30 +220,38 @@ type systemProbe struct {
 	snapshot func() MemorySnapshot
 	elevated func() bool
 	trim     func(tier CleanupTier, trigger TriggerSource) (trimmed int, skipped int)
+	settle   func()
 }
 
-// runMemoryOptimization orchestrates privilege setup -> protected working-set trim -> tiered kernel cleanup.
+// runMemoryOptimization orchestrates privilege setup -> working-set reclamation -> tiered kernel cleanup -> settle.
 func runMemoryOptimization(tier CleanupTier, trigger TriggerSource, privileges enablePrivileges, setInfo setSystemInformation, probe systemProbe) OptimizeResult {
 	before := probe.snapshot()
 	elevated := probe.elevated()
 
 	var privFails []KernelFailure
 	if elevated {
-		// Grant SeDebugPrivilege before process trimming so protected-by-ACL user/system services can be inspected/trimmed.
 		privFails = privileges(privilegesForTier(tier))
 	}
 
-	trimmed, skipped := probe.trim(tier, trigger)
+	useGlobalKernelEmptyWS := elevated && tier == TierAggressive && trigger == TriggerManual
+
+	var trimmed, skipped int
+	if !useGlobalKernelEmptyWS {
+		trimmed, skipped = probe.trim(tier, trigger)
+	}
 
 	kernel := KernelSkipped
 	failures := []KernelFailure{}
 	if elevated {
 		var stepFails []KernelFailure
-		kernel, stepFails = runKernelSteps(tier, setInfo)
+		kernel, stepFails = runKernelSteps(tier, useGlobalKernelEmptyWS, probe.settle, setInfo)
 		failures = append(failures, privFails...)
 		failures = append(failures, stepFails...)
 	}
 
+	if probe.settle != nil {
+		probe.settle()
+	}
 	after := probe.snapshot()
 	freed := int64(after.AvailBytes) - int64(before.AvailBytes)
 

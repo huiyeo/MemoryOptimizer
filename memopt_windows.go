@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -250,25 +251,6 @@ func isFullscreenOrBusy() bool {
 	return state == qunsBusy || state == qunsRunningD3DFullScreen || state == qunsPresentationMode
 }
 
-func queryProcessWorkingSet(pid uint32) uint64 {
-	if pid <= 4 {
-		return 0
-	}
-	hProc, _, _ := procOpenProcess.Call(processQueryLimitedInformation, 0, uintptr(pid))
-	if hProc == 0 {
-		return 0
-	}
-	defer procCloseHandle.Call(hProc)
-
-	var pmc processMemoryCounters
-	pmc.Cb = uint32(unsafe.Sizeof(pmc))
-	r, _, _ := procGetProcessMemoryInfo.Call(hProc, uintptr(unsafe.Pointer(&pmc)), uintptr(pmc.Cb))
-	if r == 0 {
-		return 0
-	}
-	return uint64(pmc.WorkingSetSize)
-}
-
 func listProcesses() []ProcessInfo {
 	snap, _, _ := procCreateToolhelp32Snapshot.Call(th32csSnapProcess, 0)
 	if snap == 0 || snap == ^uintptr(0) {
@@ -298,20 +280,31 @@ func listProcesses() []ProcessInfo {
 	return procs
 }
 
-func trimSingleProcess(pid uint32) bool {
+func trimSingleProcessWithThreshold(pid uint32, minWS uint64) (bool, bool) {
 	if pid <= 4 {
-		return false
+		return false, false
 	}
-	hProc, _, _ := procOpenProcess.Call(processQueryInformation|processSetQuota, 0, uintptr(pid))
+	hProc, _, _ := procOpenProcess.Call(processQueryLimitedInformation|processSetQuota, 0, uintptr(pid))
 	if hProc == 0 {
-		hProc, _, _ = procOpenProcess.Call(processQueryLimitedInformation|processSetQuota, 0, uintptr(pid))
+		hProc, _, _ = procOpenProcess.Call(processQueryInformation|processSetQuota, 0, uintptr(pid))
 	}
 	if hProc == 0 {
-		return false
+		return false, false
 	}
 	defer procCloseHandle.Call(hProc)
+
+	if minWS > 0 {
+		var pmc processMemoryCounters
+		pmc.Cb = uint32(unsafe.Sizeof(pmc))
+		if r, _, _ := procGetProcessMemoryInfo.Call(hProc, uintptr(unsafe.Pointer(&pmc)), uintptr(pmc.Cb)); r != 0 {
+			if uint64(pmc.WorkingSetSize) > 0 && uint64(pmc.WorkingSetSize) < minWS {
+				return false, true
+			}
+		}
+	}
+
 	ok, _, _ := procEmptyWorkingSet.Call(hProc)
-	return ok != 0
+	return ok != 0, false
 }
 
 func liveSystemProbe(cfg Config, overrideForegroundPID uint32) systemProbe {
@@ -335,9 +328,11 @@ func liveSystemProbe(cfg Config, overrideForegroundPID uint32) systemProbe {
 				MinWorkingSetBytes: normCfg.MinWorkingSetMB * 1024 * 1024,
 				Workers:            normCfg.TrimWorkers,
 				Guard:              guard,
-				QueryWorkingSet:    queryProcessWorkingSet,
 			}
-			return TrimProcessesConcurrently(procs, opts, trimSingleProcess)
+			return TrimProcessesConcurrently(procs, opts, trimSingleProcessWithThreshold)
+		},
+		settle: func() {
+			time.Sleep(150 * time.Millisecond)
 		},
 	}
 }

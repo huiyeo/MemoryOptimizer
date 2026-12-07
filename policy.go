@@ -97,7 +97,6 @@ var coreProtectedProcesses = map[string]struct{}{
 	"dwm.exe":                   {},
 	"fontdrvhost.exe":           {},
 	"audiodg.exe":               {},
-	"svchost.exe":               {},
 	"msmpeng.exe":               {},
 	"nissrv.exe":                {},
 	"securityhealthservice.exe": {},
@@ -154,9 +153,10 @@ func (g *ProcessGuardList) IsProtected(proc ProcessInfo, selfPID uint32, foregro
 	return false
 }
 
-// ShouldSkipForeground keeps the active foreground window protected except on manual aggressive runs.
+// ShouldSkipForeground protects the active foreground window during automatic background runs,
+// while manual triggers include the foreground process for maximum reclamation (ADR-0006).
 func ShouldSkipForeground(tier CleanupTier, trigger TriggerSource) bool {
-	return !(trigger == TriggerManual && tier == TierAggressive)
+	return trigger == TriggerAuto
 }
 
 // EnforceMinWorkingSet avoids trimming small background processes in Light and Balanced tiers.
@@ -164,10 +164,10 @@ func EnforceMinWorkingSet(tier CleanupTier) bool {
 	return tier != TierAggressive
 }
 
-// clampWorkers bounds concurrent working-set trim workers to [1, 16], defaulting to 4.
+// clampWorkers bounds concurrent working-set trim workers to [1, 16], defaulting to 8.
 func clampWorkers(n int) int {
 	if n < 1 {
-		return 4
+		return 8
 	}
 	if n > 16 {
 		return 16
@@ -184,18 +184,22 @@ type TrimOptions struct {
 	MinWorkingSetBytes uint64
 	Workers            int
 	Guard              *ProcessGuardList
-	QueryWorkingSet    func(pid uint32) uint64
 }
 
 // TrimProcessesConcurrently filters processes against guard/threshold policies and trims eligible PIDs
-// using a bounded worker pool. It returns (trimmed, skipped).
-func TrimProcessesConcurrently(procs []ProcessInfo, opts TrimOptions, trimOne func(pid uint32) bool) (int, int) {
+// using a bounded worker pool. trimOne receives (pid, minWorkingSetBytes) where minWorkingSetBytes is 0
+// when threshold filtering is disabled, and returns (trimmed, skippedSmall).
+func TrimProcessesConcurrently(procs []ProcessInfo, opts TrimOptions, trimOne func(pid uint32, minWS uint64) (bool, bool)) (int, int) {
 	guard := opts.Guard
 	if guard == nil {
 		guard = NewProcessGuardList(nil)
 	}
 	skipFg := ShouldSkipForeground(opts.Tier, opts.Trigger)
 	enforceMinWS := EnforceMinWorkingSet(opts.Tier)
+	minWS := uint64(0)
+	if enforceMinWS {
+		minWS = opts.MinWorkingSetBytes
+	}
 
 	eligible := make([]ProcessInfo, 0, len(procs))
 	skipped := 0
@@ -204,7 +208,7 @@ func TrimProcessesConcurrently(procs []ProcessInfo, opts TrimOptions, trimOne fu
 			skipped++
 			continue
 		}
-		if enforceMinWS && opts.MinWorkingSetBytes > 0 && p.WorkingSetBytes > 0 && p.WorkingSetBytes < opts.MinWorkingSetBytes {
+		if minWS > 0 && p.WorkingSetBytes > 0 && p.WorkingSetBytes < minWS {
 			skipped++
 			continue
 		}
@@ -233,17 +237,14 @@ func TrimProcessesConcurrently(procs []ProcessInfo, opts TrimOptions, trimOne fu
 		go func() {
 			defer wg.Done()
 			for p := range jobs {
-				if enforceMinWS && opts.MinWorkingSetBytes > 0 {
-					ws := p.WorkingSetBytes
-					if ws == 0 && opts.QueryWorkingSet != nil {
-						ws = opts.QueryWorkingSet(p.PID)
-					}
-					if ws > 0 && ws < opts.MinWorkingSetBytes {
-						workerSkipped.Add(1)
-						continue
-					}
+				threshold := minWS
+				if p.WorkingSetBytes > 0 {
+					threshold = 0
 				}
-				if trimOne(p.PID) {
+				didTrim, didSkip := trimOne(p.PID, threshold)
+				if didSkip {
+					workerSkipped.Add(1)
+				} else if didTrim {
 					trimmed.Add(1)
 				}
 			}

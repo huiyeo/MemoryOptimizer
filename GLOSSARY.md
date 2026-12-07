@@ -26,7 +26,7 @@ MemoryOptimizer 的领域词汇。Issue、refactor 提案、测试名在命名�
 
 ## 深度模式
 
-UI 徽标，条件为 `KernelOutcome == KernelCleaned`。部分成功仍显示深度模式，失败明细只出现在 `--cli` 输出。
+UI 徽标，条件为 `KernelOutcome == KernelCleaned`。部分成功仍显示深度模式。
 
 避免：“管理员模式”（提权是手段，不是用户看到的结果）。
 

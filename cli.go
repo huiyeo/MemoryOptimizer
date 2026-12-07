@@ -7,7 +7,6 @@ import (
 
 type cliOptions struct {
 	NoElevate bool
-	CLI       bool
 	Once      bool
 	Replace   bool
 	Tier      CleanupTier
@@ -29,8 +28,6 @@ func parseCLIArgs(args []string) (cliOptions, error) {
 		switch {
 		case lower == "--no-elevate":
 			opts.NoElevate = true
-		case lower == "--cli":
-			opts.CLI = true
 		case lower == "--once":
 			opts.Once = true
 		case lower == "--replace":

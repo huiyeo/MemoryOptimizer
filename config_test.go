@@ -13,6 +13,9 @@ func TestConfigLoadMissingReturnsDefaults(t *testing.T) {
 		t.Fatalf("LoadConfig missing error = %v", err)
 	}
 	def := DefaultConfig()
+	if def.TrimWorkers != 8 {
+		t.Fatalf("DefaultConfig().TrimWorkers = %d, want 8", def.TrimWorkers)
+	}
 	if !cfg.SmartEnabled || cfg.SampleIntervalSec != def.SampleIntervalSec || cfg.TrimWorkers != def.TrimWorkers {
 		t.Fatalf("loaded = %+v, want %+v", cfg, def)
 	}
