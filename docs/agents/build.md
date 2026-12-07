@@ -24,18 +24,31 @@ $env:GOTMPDIR = "$PWD\.cache\gotmp"
 gofmt -l .
 go vet ./...
 go test ./...
-go build -o "$env:GOTMPDIR\MemoryOptimizer.exe" .
+go build -ldflags "-H=windowsgui" -o "$env:GOTMPDIR\MemoryOptimizer.exe" .
 ```
 
-`go build ./...` 不带 `-o` 会在仓库根目录留下可执行文件，用 `-o` 指向 `.cache/`。
+默认使用 `-ldflags "-H=windowsgui"` 编译为 GUI 子系统，确保双击、托盘驻留、开机自启与 UAC 提权全程绝不弹出控制台窗口。`go build ./...` 不带 `-o` 会在仓库根目录留下可执行文件，用 `-o` 指向 `.cache/`。
 
-`--cli` 模式可以在不开窗口的情况下看一次完整优化结果：
+可用命令行参数（`--cli` 仅在父进程已有控制台时通过 `AttachConsole` 附着输出，绝不弹窗；为保留终端输出，`--cli` 不自动触发 UAC 重拉起，如需查看`深度模式`内核清理结果请直接在管理员终端中运行）：
+
+- `--once`：单次执行优化 → 弹右下角浮窗 → 退出，不驻留托盘
+- `--cli`：在当前终端输出完整优化与失败明细后退出
+- `--tier=light|balanced|aggressive`：指定单次执行档位（默认 `balanced`）
+- `--no-elevate`：跳过自动 UAC 提权
 
 ```powershell
-.\.cache\gotmp\MemoryOptimizer.exe --cli --no-elevate
+.\.cache\gotmp\MemoryOptimizer.exe --cli --tier=balanced
 ```
 
-该模式会真的清理当前机器的内核内存与进程工作集。需要确认实际失败原因时用 `--cli`（不加 `--no-elevate`，会重新提权）。
+在 WSL / Linux 开发环境下（已安装 Go 1.27+）可执行纯 Go 竞态测试与 Windows 交叉检查：
+
+```bash
+go test -v -race ./...
+GOOS=windows GOARCH=amd64 go vet ./...
+GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -H=windowsgui" -o /tmp/MemoryOptimizer.exe .
+```
+
+该模式会真的清理当前机器的内核内存与进程工作集。需要确认内核清理的实际失败原因时，请以管理员身份打开终端运行 `--cli`。
 
 CI（`.github/workflows/ci.yml`）在 `windows-latest` 上执行同一组检查，本地通过的改动在 CI 上会再次验证。
 

@@ -1,8 +1,8 @@
 package main
 
 import (
-	"fmt"
 	"runtime"
+	"sync"
 	"syscall"
 	"unsafe"
 )
@@ -36,6 +36,8 @@ var (
 	procFillRect                      = modUser32.NewProc("FillRect")
 	procDrawTextW                     = modUser32.NewProc("DrawTextW")
 	procGetClientRect                 = modUser32.NewProc("GetClientRect")
+	procGetForegroundWindow           = modUser32.NewProc("GetForegroundWindow")
+	procGetWindowThreadProcessId      = modUser32.NewProc("GetWindowThreadProcessId")
 
 	procCreateCompatibleDC     = modGdi32.NewProc("CreateCompatibleDC")
 	procCreateCompatibleBitmap = modGdi32.NewProc("CreateCompatibleBitmap")
@@ -87,7 +89,6 @@ const (
 	wmAppDone    = 0x8001
 
 	timerAnimID = 1
-	timerHoldID = 2
 
 	dwmwaWindowCornerPreference = 33
 	dwmwcpRound                 = 2
@@ -136,86 +137,34 @@ type wndClassExW struct {
 }
 
 type toastState struct {
-	hwnd      uintptr
-	dpi       int32
-	done      bool
-	result    OptimizeResult
-	alpha     int32
-	fadingOut bool
-	animTick  int32
-	holdTicks int32
+	hwnd          uintptr
+	dpi           int32
+	done          bool
+	quitOnClose   bool
+	resultMu      sync.Mutex
+	pendingResult OptimizeResult
+	result        OptimizeResult
+	alpha         int32
+	fadingOut     bool
+	animTick      int32
+	holdTicks     int32
 }
 
-var appToast toastState
+var (
+	appToast             toastState
+	toastClassRegistered bool
+)
 
 func rgb(r, g, b byte) uint32 {
 	return uint32(r) | (uint32(g) << 8) | (uint32(b) << 16)
 }
 
 func scale(px int32) int32 {
-	return px * appToast.dpi / 96
-}
-
-func formatBytes(b uint64) string {
-	const (
-		mb = 1024 * 1024
-		gb = 1024 * 1024 * 1024
-	)
-	if b >= gb {
-		return fmt.Sprintf("%.2f GB", float64(b)/float64(gb))
+	dpi := appToast.dpi
+	if dpi <= 0 {
+		dpi = 96
 	}
-	return fmt.Sprintf("%.0f MB", float64(b)/float64(mb))
-}
-
-// formatFreed renders a freed-byte delta; the delta is negative when nothing was released.
-func formatFreed(freed int64) string {
-	if freed < 0 {
-		return formatBytes(0)
-	}
-	return formatBytes(uint64(freed))
-}
-
-// toastView is the pure presentation model for the completed-state toast card. It holds
-// only text and 0..1 bar fractions; paintToast turns it into pixels. Keeping the display
-// math here, off the real HDC, is what makes it testable.
-type toastView struct {
-	ModeDeep   bool
-	ModeLabel  string
-	Headline   string
-	Released   bool
-	BeforeFrac float64
-	AfterFrac  float64
-	Footer     string
-}
-
-func computeToastView(res OptimizeResult) toastView {
-	v := toastView{}
-	if res.Kernel == KernelCleaned {
-		v.ModeDeep = true
-		v.ModeLabel = "深度模式"
-	} else {
-		v.ModeLabel = "标准模式"
-	}
-	if res.FreedBytes >= 1024*1024 {
-		v.Released = true
-		v.Headline = "已释放 " + formatBytes(uint64(res.FreedBytes))
-	} else {
-		v.Headline = "内存已处于较佳状态"
-	}
-	v.BeforeFrac = clampPercent(res.Before.LoadPct)
-	v.AfterFrac = clampPercent(res.After.LoadPct)
-	v.Footer = fmt.Sprintf("占用 %d%% → %d%%   ·   可用 %s / %s",
-		res.Before.LoadPct, res.After.LoadPct,
-		formatBytes(res.After.AvailBytes), formatBytes(res.After.TotalBytes))
-	return v
-}
-
-// clampPercent turns a load percentage into a 0..1 fraction, capping at 100%.
-func clampPercent(p uint32) float64 {
-	if p > 100 {
-		p = 100
-	}
-	return float64(p) / 100
+	return px * dpi / 96
 }
 
 func makeFont(pt int32, weight int32) uintptr {
@@ -298,7 +247,6 @@ func paintToast(hwnd uintptr) {
 		procDeleteDC.Call(memDC)
 	}()
 
-	// Colors (sleek dark slate theme)
 	bgColor := rgb(24, 26, 32)
 	trackColor := rgb(44, 48, 58)
 	textPrimary := rgb(245, 247, 250)
@@ -327,13 +275,10 @@ func paintToast(hwnd uintptr) {
 	}()
 
 	if !appToast.done {
-		// Optimizing state
 		drawDot(memDC, padX+scale(5), padY+scale(9), scale(4), accentCyan)
 		drawText(memDC, "正在优化内存...", rect{padX + scale(15), padY, w - padX, padY + scale(20)}, textPrimary, fHeader, dtLeft|dtVCenter|dtSingleLine)
+		drawText(memDC, "正在智能释放进程工作集与系统缓存", rect{padX, padY + scale(30), w - padX, padY + scale(52)}, textSecondary, fSub, dtLeft|dtVCenter|dtSingleLine)
 
-		drawText(memDC, "正在清理进程工作集与系统缓存", rect{padX, padY + scale(30), w - padX, padY + scale(52)}, textSecondary, fSub, dtLeft|dtVCenter|dtSingleLine)
-
-		// Indeterminate sliding bar
 		barTop := padY + scale(68)
 		barH := scale(8)
 		barW := w - padX*2
@@ -356,14 +301,12 @@ func paintToast(hwnd uintptr) {
 		drawText(memDC, "请稍候片刻", rect{padX, h - scale(28), w - padX, h - scale(10)}, textSecondary, fSub, dtLeft|dtVCenter|dtSingleLine)
 	} else {
 		res := appToast.result
-
-		// Top row: status dot + title + mode badge
-		drawDot(memDC, padX+scale(5), padY+scale(9), scale(4), accentGreen)
-		drawText(memDC, "内存优化完成", rect{padX + scale(15), padY, w - scale(95), padY + scale(20)}, textPrimary, fHeader, dtLeft|dtVCenter|dtSingleLine)
-
 		view := computeToastView(res)
 
-		modeText := view.ModeLabel
+		drawDot(memDC, padX+scale(5), padY+scale(9), scale(4), accentGreen)
+		titleText := "内存优化完成 · " + view.TierLabel
+		drawText(memDC, titleText, rect{padX + scale(15), padY, w - scale(95), padY + scale(20)}, textPrimary, fHeader, dtLeft|dtVCenter|dtSingleLine)
+
 		modeColor := textSecondary
 		if view.ModeDeep {
 			modeColor = accentGreen
@@ -372,17 +315,14 @@ func paintToast(hwnd uintptr) {
 		badgeH := scale(20)
 		badgeLeft := w - padX - badgeW
 		drawRoundRect(memDC, badgeLeft, padY, badgeLeft+badgeW, padY+badgeH, scale(10), badgeBg, 0, false)
-		drawText(memDC, modeText, rect{badgeLeft, padY, badgeLeft + badgeW, padY + badgeH}, modeColor, fBadge, dtCenter|dtVCenter|dtSingleLine)
+		drawText(memDC, view.ModeLabel, rect{badgeLeft, padY, badgeLeft + badgeW, padY + badgeH}, modeColor, fBadge, dtCenter|dtVCenter|dtSingleLine)
 
-		// Headline: freed amount
-		headline := view.Headline
-		var headlineColor uint32 = accentCyan
+		headlineColor := accentCyan
 		if view.Released {
 			headlineColor = accentGreen
 		}
-		drawText(memDC, headline, rect{padX, padY + scale(26), w - padX, padY + scale(58)}, headlineColor, fBig, dtLeft|dtVCenter|dtSingleLine)
+		drawText(memDC, view.Headline, rect{padX, padY + scale(26), w - padX, padY + scale(58)}, headlineColor, fBig, dtLeft|dtVCenter|dtSingleLine)
 
-		// Progress bar comparing Before (ghost) vs After (solid)
 		barTop := padY + scale(68)
 		barH := scale(8)
 		barW := w - padX*2
@@ -402,7 +342,6 @@ func paintToast(hwnd uintptr) {
 			drawRoundRect(memDC, padX, barTop, padX+afterW, barTop+barH, barH, accentGreen, 0, false)
 		}
 
-		// Footer stats
 		drawText(memDC, view.Footer, rect{padX, barTop + scale(14), w - padX, h - scale(10)}, textSecondary, fSub, dtLeft|dtVCenter|dtSingleLine)
 	}
 
@@ -417,8 +356,12 @@ func toastWndProc(hwnd uintptr, uMsg uint32, wParam, lParam uintptr) uintptr {
 		paintToast(hwnd)
 		return 0
 	case wmAppDone:
+		appToast.resultMu.Lock()
+		appToast.result = appToast.pendingResult
+		appToast.resultMu.Unlock()
 		appToast.done = true
 		appToast.holdTicks = 0
+		appToast.fadingOut = false
 		procInvalidateRect.Call(hwnd, 0, 0)
 		return 0
 	case wmTimer:
@@ -436,7 +379,6 @@ func toastWndProc(hwnd uintptr, uMsg uint32, wParam, lParam uintptr) uintptr {
 					procInvalidateRect.Call(hwnd, 0, 0)
 				} else {
 					appToast.holdTicks++
-					// Hold for ~4.2 seconds (140 * 30ms)
 					if appToast.holdTicks >= 140 {
 						appToast.fadingOut = true
 					}
@@ -458,43 +400,64 @@ func toastWndProc(hwnd uintptr, uMsg uint32, wParam, lParam uintptr) uintptr {
 		}
 		return 0
 	case wmDestroy:
-		procPostQuitMessage.Call(0)
+		procKillTimer.Call(hwnd, timerAnimID)
+		if appToast.hwnd == hwnd {
+			appToast.hwnd = 0
+		}
+		if appToast.quitOnClose {
+			procPostQuitMessage.Call(0)
+		}
 		return 0
 	}
 	ret, _, _ := procDefWindowProcW.Call(hwnd, uintptr(uMsg), wParam, lParam)
 	return ret
 }
 
-// RunToastUI displays the floating toast card and runs the optimization in a background goroutine.
-func RunToastUI(worker func() OptimizeResult) {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-
-	// Enable Per-Monitor V2 DPI awareness (-4)
-	dpiCtx := ^uintptr(3)
+func enableDPIAwareness() {
+	dpiCtx := ^uintptr(3) // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
 	procSetProcessDpiAwarenessContext.Call(dpiCtx)
+}
+
+func showToastWindow(quitOnClose bool) uintptr {
+	if appToast.hwnd != 0 {
+		appToast.done = false
+		appToast.fadingOut = false
+		appToast.holdTicks = 0
+		appToast.animTick = 0
+		appToast.alpha = 245
+		appToast.quitOnClose = quitOnClose
+		procSetLayeredWindowAttributes.Call(appToast.hwnd, 0, uintptr(appToast.alpha), lwaAlpha)
+		procShowWindow.Call(appToast.hwnd, swShowNoActivate)
+		procInvalidateRect.Call(appToast.hwnd, 0, 0)
+		return appToast.hwnd
+	}
 
 	dpiVal, _, _ := procGetDpiForSystem.Call()
 	if dpiVal == 0 {
 		dpiVal = 96
 	}
-	appToast = toastState{
-		dpi:   int32(dpiVal),
-		alpha: 15,
-	}
+	appToast.dpi = int32(dpiVal)
+	appToast.alpha = 15
+	appToast.done = false
+	appToast.fadingOut = false
+	appToast.animTick = 0
+	appToast.holdTicks = 0
+	appToast.quitOnClose = quitOnClose
 
 	hInst, _, _ := procGetModuleHandleW.Call(0)
 	className, _ := syscall.UTF16PtrFromString("AntirayMemOptToastClass")
-	cursor, _, _ := procLoadCursorW.Call(0, idcHand)
-
-	wc := wndClassExW{
-		CbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
-		LpfnWndProc:   syscall.NewCallback(toastWndProc),
-		HInstance:     hInst,
-		HCursor:       cursor,
-		LpszClassName: className,
+	if !toastClassRegistered {
+		cursor, _, _ := procLoadCursorW.Call(0, idcHand)
+		wc := wndClassExW{
+			CbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
+			LpfnWndProc:   syscall.NewCallback(toastWndProc),
+			HInstance:     hInst,
+			HCursor:       cursor,
+			LpszClassName: className,
+		}
+		procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
+		toastClassRegistered = true
 	}
-	procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 
 	winW := scale(368)
 	winH := scale(126)
@@ -524,13 +487,10 @@ func RunToastUI(worker func() OptimizeResult) {
 		0, 0, hInst, 0,
 	)
 	if hwnd == 0 {
-		// Fallback: still run optimization even if window creation failed
-		worker()
-		return
+		return 0
 	}
 	appToast.hwnd = hwnd
 
-	// Apply Windows 11 native rounded corners and subtle border
 	cornerPref := uint32(dwmwcpRound)
 	procDwmSetWindowAttribute.Call(hwnd, dwmwaWindowCornerPreference, uintptr(unsafe.Pointer(&cornerPref)), unsafe.Sizeof(cornerPref))
 	borderCol := rgb(56, 62, 76)
@@ -540,11 +500,42 @@ func RunToastUI(worker func() OptimizeResult) {
 	procShowWindow.Call(hwnd, swShowNoActivate)
 	procUpdateWindow.Call(hwnd)
 	procSetTimer.Call(hwnd, timerAnimID, 30, 0)
+	return hwnd
+}
+
+func completeToastWindow(hwnd uintptr, res OptimizeResult) {
+	if hwnd == 0 {
+		return
+	}
+	appToast.resultMu.Lock()
+	appToast.pendingResult = res
+	appToast.resultMu.Unlock()
+	procPostMessageW.Call(hwnd, wmAppDone, 0, 0)
+}
+
+func destroyToastWindowIfOpen() {
+	if appToast.hwnd != 0 {
+		procKillTimer.Call(appToast.hwnd, timerAnimID)
+		procDestroyWindow.Call(appToast.hwnd)
+		appToast.hwnd = 0
+	}
+}
+
+// RunToastUI displays the floating toast card and runs the single-shot optimization worker.
+func RunToastUI(worker func() OptimizeResult) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	enableDPIAwareness()
+	hwnd := showToastWindow(true)
+	if hwnd == 0 {
+		worker()
+		return
+	}
 
 	go func() {
 		res := worker()
-		appToast.result = res
-		procPostMessageW.Call(hwnd, wmAppDone, 0, 0)
+		completeToastWindow(hwnd, res)
 	}()
 
 	var m msg

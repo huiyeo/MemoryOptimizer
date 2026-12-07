@@ -1,0 +1,224 @@
+package main
+
+import (
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+)
+
+const testMB = 1024 * 1024
+const testGB = 1024 * testMB
+
+func TestSmartGuardDesiredTierBoundaries(t *testing.T) {
+	guard := NewSmartGuard(DefaultConfig())
+
+	// 64 GB @ 76% -> ~15.3 GB avail -> must NOT trigger TierLight (< 4 GB required).
+	if tier, ok := guard.DesiredTier(MemorySnapshot{
+		TotalBytes: 64 * testGB,
+		AvailBytes: 15 * testGB,
+		LoadPct:    76,
+	}, false); ok {
+		t.Fatalf("64GB at 76%% unexpectedly triggered tier %s", tier)
+	}
+
+	// 16 GB @ 78% with 3.5 GB avail -> TierLight.
+	if tier, ok := guard.DesiredTier(MemorySnapshot{
+		TotalBytes: 16 * testGB,
+		AvailBytes: 3584 * testMB,
+		LoadPct:    78,
+	}, false); !ok || tier != TierLight {
+		t.Fatalf("got (%s, %v), want (light, true)", tier, ok)
+	}
+
+	// Floor rule: avail < 1.5 GB triggers TierBalanced even when load < 85%.
+	if tier, ok := guard.DesiredTier(MemorySnapshot{
+		TotalBytes: 8 * testGB,
+		AvailBytes: 1200 * testMB,
+		LoadPct:    80,
+	}, false); !ok || tier != TierBalanced {
+		t.Fatalf("got (%s, %v), want (balanced, true)", tier, ok)
+	}
+
+	// Emergency: >= 92% && < 1 GB -> TierAggressive normally.
+	if tier, ok := guard.DesiredTier(MemorySnapshot{
+		TotalBytes: 16 * testGB,
+		AvailBytes: 800 * testMB,
+		LoadPct:    94,
+	}, false); !ok || tier != TierAggressive {
+		t.Fatalf("got (%s, %v), want (aggressive, true)", tier, ok)
+	}
+
+	// Fullscreen suppresses Light/Balanced, downgrades emergency to TierLight.
+	if _, ok := guard.DesiredTier(MemorySnapshot{
+		TotalBytes: 16 * testGB,
+		AvailBytes: 1800 * testMB,
+		LoadPct:    87,
+	}, true); ok {
+		t.Fatalf("fullscreen must suppress TierBalanced")
+	}
+	if tier, ok := guard.DesiredTier(MemorySnapshot{
+		TotalBytes: 16 * testGB,
+		AvailBytes: 800 * testMB,
+		LoadPct:    94,
+	}, true); !ok || tier != TierLight {
+		t.Fatalf("fullscreen emergency got (%s, %v), want (light, true)", tier, ok)
+	}
+}
+
+func TestSmartGuardSustainedSamplesAndSpikeRejection(t *testing.T) {
+	guard := NewSmartGuard(DefaultConfig())
+	t0 := time.Date(2026, 12, 7, 13, 0, 0, 0, time.UTC)
+	high := MemorySnapshot{TotalBytes: 16 * testGB, AvailBytes: 3 * testGB, LoadPct: 80}
+	normal := MemorySnapshot{TotalBytes: 16 * testGB, AvailBytes: 8 * testGB, LoadPct: 50}
+
+	// 2 spikes followed by normal must reset sustain counter.
+	if _, ok := guard.Evaluate(t0, high, false); ok {
+		t.Fatalf("sample 1 should not trigger")
+	}
+	if _, ok := guard.Evaluate(t0.Add(5*time.Second), high, false); ok {
+		t.Fatalf("sample 2 should not trigger")
+	}
+	if _, ok := guard.Evaluate(t0.Add(10*time.Second), normal, false); ok {
+		t.Fatalf("normal sample should not trigger")
+	}
+	if _, ok := guard.Evaluate(t0.Add(15*time.Second), high, false); ok {
+		t.Fatalf("counter should have reset after normal sample")
+	}
+	if _, ok := guard.Evaluate(t0.Add(20*time.Second), high, false); ok {
+		t.Fatalf("sample 2 after reset should not trigger")
+	}
+	tier, ok := guard.Evaluate(t0.Add(25*time.Second), high, false)
+	if !ok || tier != TierLight {
+		t.Fatalf("sample 3 got (%s, %v), want (light, true)", tier, ok)
+	}
+}
+
+func TestSmartGuardCooldownAndExponentialBackoff(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.SustainSamples = 1
+	guard := NewSmartGuard(cfg)
+
+	now := time.Date(2026, 12, 7, 13, 0, 0, 0, time.UTC)
+	high := MemorySnapshot{TotalBytes: 16 * testGB, AvailBytes: 3 * testGB, LoadPct: 80}
+	lowYieldRes := OptimizeResult{
+		Tier:       TierLight,
+		Trigger:    TriggerAuto,
+		Before:     MemorySnapshot{LoadPct: 80},
+		After:      MemorySnapshot{LoadPct: 79},
+		FreedBytes: 20 * testMB,
+	}
+
+	// First low-yield auto run -> 5m * 3 = 15m cooldown.
+	guard.RecordResult(now, lowYieldRes)
+	if _, ok := guard.Evaluate(now.Add(14*time.Minute), high, false); ok {
+		t.Fatalf("expected 15m backoff cooldown at +14m")
+	}
+	if tier, ok := guard.Evaluate(now.Add(15*time.Minute), high, false); !ok || tier != TierLight {
+		t.Fatalf("expected trigger after 15m backoff, got (%s, %v)", tier, ok)
+	}
+
+	// Second consecutive low-yield auto run -> 5m * 6 = 30m (capped at MaxBackoffSec).
+	t2 := now.Add(15 * time.Minute)
+	guard.RecordResult(t2, lowYieldRes)
+	if _, ok := guard.Evaluate(t2.Add(29*time.Minute), high, false); ok {
+		t.Fatalf("expected 30m backoff cooldown at +29m")
+	}
+	if _, ok := guard.Evaluate(t2.Add(30*time.Minute), high, false); !ok {
+		t.Fatalf("expected trigger after 30m backoff")
+	}
+
+	// Load dropping below ResetLoadPct (< 70%) resets backoffLevel:
+	// verify via Evaluate that a subsequent low-yield auto run uses 15m (level 1), not 30m (level 2).
+	t3 := t2.Add(30 * time.Minute)
+	guard.Evaluate(t3, MemorySnapshot{TotalBytes: 16 * testGB, AvailBytes: 10 * testGB, LoadPct: 60}, false)
+	guard.RecordResult(t3, lowYieldRes)
+	if _, ok := guard.Evaluate(t3.Add(14*time.Minute), high, false); ok {
+		t.Fatalf("expected 15m level-1 backoff after reset, not immediate")
+	}
+	if _, ok := guard.Evaluate(t3.Add(15*time.Minute), high, false); !ok {
+		t.Fatalf("expected trigger at 15m (level-1 backoff), confirming backoff reset")
+	}
+
+	// Manual run also resets backoffLevel and applies standard CooldownSec (5m),
+	// and a subsequent low-yield auto run restarts at 15m (level 1).
+	tManual := t3.Add(15 * time.Minute)
+	guard.RecordResult(tManual, lowYieldRes) // escalates level if not reset
+	guard.RecordResult(tManual.Add(time.Minute), OptimizeResult{Tier: TierBalanced, Trigger: TriggerManual})
+	if _, ok := guard.Evaluate(tManual.Add(5*time.Minute), high, false); ok {
+		t.Fatalf("expected 5m manual cooldown")
+	}
+	if _, ok := guard.Evaluate(tManual.Add(6*time.Minute), high, false); !ok {
+		t.Fatalf("expected trigger after 5m manual cooldown")
+	}
+	guard.RecordResult(tManual.Add(6*time.Minute), lowYieldRes)
+	if _, ok := guard.Evaluate(tManual.Add(20*time.Minute), high, false); ok {
+		t.Fatalf("expected 15m level-1 backoff after manual reset")
+	}
+	if _, ok := guard.Evaluate(tManual.Add(21*time.Minute), high, false); !ok {
+		t.Fatalf("expected trigger at 15m after manual reset")
+	}
+
+	// Aggressive auto run has 10m base cooldown.
+	t4 := tManual.Add(25 * time.Minute)
+	guard.RecordResult(t4, OptimizeResult{
+		Tier:       TierAggressive,
+		Trigger:    TriggerAuto,
+		Before:     MemorySnapshot{LoadPct: 93},
+		After:      MemorySnapshot{LoadPct: 75},
+		FreedBytes: 2 * testGB,
+	})
+	if _, ok := guard.Evaluate(t4.Add(9*time.Minute), high, false); ok {
+		t.Fatalf("expected 10m aggressive cooldown")
+	}
+	if _, ok := guard.Evaluate(t4.Add(10*time.Minute), high, false); !ok {
+		t.Fatalf("expected trigger after 10m aggressive cooldown")
+	}
+}
+
+func TestSmartGuardTooltipLengthLimit(t *testing.T) {
+	guard := NewSmartGuard(DefaultConfig())
+	guard.RecordResult(time.Now(), OptimizeResult{
+		Tier:       TierBalanced,
+		Kernel:     KernelCleaned,
+		FreedBytes: 512 * testMB,
+	})
+	tip := guard.FormatTooltip(MemorySnapshot{LoadPct: 68, AvailBytes: 5 * testGB})
+	if !strings.Contains(tip, "深度模式") || !strings.Contains(tip, "智能:开启") {
+		t.Fatalf("unexpected tooltip: %q", tip)
+	}
+	if utf8.RuneCountInString(tip) > 127 {
+		t.Fatalf("tooltip rune length %d exceeds Windows 127-char limit", utf8.RuneCountInString(tip))
+	}
+}
+
+func TestSmartGuardTooltipModeFollowsKernelOutcome(t *testing.T) {
+	snap := MemorySnapshot{LoadPct: 50, AvailBytes: 8 * testGB}
+	guard := NewSmartGuard(DefaultConfig())
+
+	// Before any optimization run, tooltip must not claim 深度模式.
+	if tip := guard.FormatTooltip(snap); strings.Contains(tip, "深度模式") {
+		t.Fatalf("initial tooltip %q must not display 深度模式", tip)
+	}
+
+	// Elevated=true but KernelFailed must display 标准模式, never 深度模式.
+	guard.RecordResult(time.Now(), OptimizeResult{
+		Tier:     TierBalanced,
+		Elevated: true,
+		Kernel:   KernelFailed,
+	})
+	tipFailed := guard.FormatTooltip(snap)
+	if !strings.Contains(tipFailed, "标准模式") || strings.Contains(tipFailed, "深度模式") {
+		t.Fatalf("KernelFailed tooltip = %q, want 标准模式 without 深度模式", tipFailed)
+	}
+
+	// KernelCleaned displays 深度模式.
+	guard.RecordResult(time.Now(), OptimizeResult{
+		Tier:     TierBalanced,
+		Elevated: true,
+		Kernel:   KernelCleaned,
+	})
+	if tipCleaned := guard.FormatTooltip(snap); !strings.Contains(tipCleaned, "深度模式") {
+		t.Fatalf("KernelCleaned tooltip = %q, want 深度模式", tipCleaned)
+	}
+}
