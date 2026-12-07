@@ -64,6 +64,42 @@ func TestSmartGuardDesiredTierBoundaries(t *testing.T) {
 	}, true); !ok || tier != TierLight {
 		t.Fatalf("fullscreen emergency got (%s, %v), want (light, true)", tier, ok)
 	}
+
+	// Commit Charge emergency (>= 90%) triggers TierAggressive even when physical LoadPct is below 92%.
+	if tier, ok := guard.DesiredTier(MemorySnapshot{
+		TotalBytes:       16 * testGB,
+		AvailBytes:       3 * testGB,
+		LoadPct:          81,
+		CommitTotalBytes: 19 * testGB,
+		CommitLimitBytes: 20 * testGB,
+		CommitPct:        95,
+	}, false); !ok || tier != TierAggressive {
+		t.Fatalf("commit emergency got (%s, %v), want (aggressive, true)", tier, ok)
+	}
+
+	// Fullscreen downgrades Commit Charge emergency to TierLight.
+	if tier, ok := guard.DesiredTier(MemorySnapshot{
+		TotalBytes:       16 * testGB,
+		AvailBytes:       3 * testGB,
+		LoadPct:          81,
+		CommitTotalBytes: 19 * testGB,
+		CommitLimitBytes: 20 * testGB,
+		CommitPct:        95,
+	}, true); !ok || tier != TierLight {
+		t.Fatalf("fullscreen commit emergency got (%s, %v), want (light, true)", tier, ok)
+	}
+
+	// Commit Charge balanced (>= 82% with avail < BalancedMaxAvailMB) triggers TierBalanced even when LoadPct < 85%.
+	if tier, ok := guard.DesiredTier(MemorySnapshot{
+		TotalBytes:       16 * testGB,
+		AvailBytes:       1900 * testMB,
+		LoadPct:          80,
+		CommitTotalBytes: 17 * testGB,
+		CommitLimitBytes: 20 * testGB,
+		CommitPct:        85,
+	}, false); !ok || tier != TierBalanced {
+		t.Fatalf("commit balanced got (%s, %v), want (balanced, true)", tier, ok)
+	}
 }
 
 func TestSmartGuardSustainedSamplesAndSpikeRejection(t *testing.T) {

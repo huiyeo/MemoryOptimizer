@@ -4,7 +4,7 @@ Windows 内存优化工具，使用 Go 编写，直接调用 Windows API 完成�
 
 ## 构建
 
-`go` 不在 PATH，工具链在 `D:\DEVtools\go-toolchain\go\bin`。构建、检查与推送的具体命令见 `docs/agents/build.md`。
+WSL2 / Linux 开发环境直接使用 PATH 中的 `go`；Windows 原生沙箱环境的工具链路径、构建、检查与推送命令见 `docs/agents/build.md`。
 
 ## Agent skills
 

@@ -47,6 +47,14 @@ GOOS=windows GOARCH=amd64 go vet ./...
 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -H=windowsgui" -o .cache/gotmp/MemoryOptimizer.exe .
 ```
 
+如需在 WSL2 下通过 Windows 互操作实测 `*_windows_test.go`（含真实 Win32 API 探测），先编译测试二进制并切换至 `/mnt/c` 再执行，避免 Windows 进程以 UNC 路径（`\\wsl.localhost\...`）作为当前目录引发警告或卡顿：
+
+```bash
+GOOS=windows GOARCH=amd64 go test -c -o .cache/gotmp/memopt_test.exe .
+(cd /mnt/c && "$OLDPWD/.cache/gotmp/memopt_test.exe" -test.v)
+rm -f .cache/gotmp/memopt_test.exe
+```
+
 CI（`.github/workflows/ci.yml`）在 `windows-latest` 上执行同一组检查，本地通过的改动在 CI 上会再次验证。
 
 ## 推送

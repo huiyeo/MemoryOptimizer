@@ -36,7 +36,8 @@ func (g *SmartGuard) DesiredTier(snap MemorySnapshot, fullscreen bool) (CleanupT
 	}
 	availMB := snap.AvailBytes / (1024 * 1024)
 
-	if snap.LoadPct >= g.cfg.AggressiveLoadPct && availMB < g.cfg.AggressiveMaxAvailMB {
+	commitEmergency := snap.CommitLimitBytes > 0 && snap.CommitPct >= g.cfg.CommitAggressivePct
+	if (snap.LoadPct >= g.cfg.AggressiveLoadPct && availMB < g.cfg.AggressiveMaxAvailMB) || commitEmergency {
 		if fullscreen && g.cfg.RespectFullscreen {
 			// Emergency gentle fallback while keeping fullscreen experiences smooth.
 			return TierLight, true
@@ -48,7 +49,8 @@ func (g *SmartGuard) DesiredTier(snap MemorySnapshot, fullscreen bool) (CleanupT
 		return TierLight, false
 	}
 
-	if (snap.LoadPct >= g.cfg.BalancedLoadPct && availMB < g.cfg.BalancedMaxAvailMB) || availMB < g.cfg.BalancedFloorAvailMB {
+	commitBalanced := snap.CommitLimitBytes > 0 && snap.CommitPct >= g.cfg.CommitBalancedPct && availMB < g.cfg.BalancedMaxAvailMB
+	if (snap.LoadPct >= g.cfg.BalancedLoadPct && availMB < g.cfg.BalancedMaxAvailMB) || availMB < g.cfg.BalancedFloorAvailMB || commitBalanced {
 		return TierBalanced, true
 	}
 
@@ -66,7 +68,8 @@ func (g *SmartGuard) Evaluate(now time.Time, snap MemorySnapshot, fullscreen boo
 		return TierLight, false
 	}
 
-	if snap.TotalBytes > 0 && snap.LoadPct < g.cfg.ResetLoadPct {
+	commitHealthy := snap.CommitLimitBytes == 0 || snap.CommitPct < g.cfg.CommitBalancedPct
+	if snap.TotalBytes > 0 && snap.LoadPct < g.cfg.ResetLoadPct && commitHealthy {
 		g.backoffLevel = 0
 	}
 

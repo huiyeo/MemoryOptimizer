@@ -1,6 +1,9 @@
 package main
 
-import "unsafe"
+import (
+	"strings"
+	"unsafe"
+)
 
 const (
 	// NtSetSystemInformation classes (same core Windows APIs as PCL2 / Mem Reduct)
@@ -39,12 +42,30 @@ type memoryCombineInfoEx struct {
 	Flags         uint64
 }
 
-// MemorySnapshot holds physical RAM statistics.
+const (
+	// Pass-2 convergence thresholds for TierAggressive when NtQuerySystemInformation(80) succeeds.
+	pass2MinModifiedBytes uint64 = 64 * 1024 * 1024  // 64 MB
+	pass2MinStandbyBytes  uint64 = 128 * 1024 * 1024 // 128 MB
+)
+
+// MemorySnapshot holds physical RAM and commit-charge statistics.
 type MemorySnapshot struct {
-	TotalBytes uint64
-	AvailBytes uint64
-	UsedBytes  uint64
-	LoadPct    uint32
+	TotalBytes       uint64
+	AvailBytes       uint64
+	UsedBytes        uint64
+	LoadPct          uint32
+	CommitTotalBytes uint64
+	CommitLimitBytes uint64
+	CommitPct        uint32
+}
+
+// MemoryListStats holds kernel page-list byte totals queried from SystemMemoryListInformation.
+type MemoryListStats struct {
+	Valid                   bool
+	FreeBytes               uint64
+	ModifiedBytes           uint64
+	StandbyBytes            uint64
+	LowPriorityStandbyBytes uint64
 }
 
 // KernelOutcome is the overall result of the kernel memory cleanup.
@@ -151,9 +172,110 @@ func privilegesForTier(tier CleanupTier) []string {
 // NTSTATUS of the call.
 type setSystemInformation func(infoClass uintptr, buf unsafe.Pointer, size uintptr) uintptr
 
-// runKernelSteps runs the kernel cleanup steps matching tier.
-// A failing step does not stop the remaining steps so failures remain observable.
-func runKernelSteps(tier CleanupTier, includeGlobalEmptyWS bool, settle func(), setInfo setSystemInformation) (KernelOutcome, []KernelFailure) {
+// shouldFlushModified gates FlushModifiedList so background Balanced runs avoid unnecessary
+// SSD pagefile writes, and all tiers respect system disk free-space protection (ADR-0007).
+func shouldFlushModified(tier CleanupTier, trigger TriggerSource, diskSafe bool) bool {
+	if tier == TierLight || !diskSafe {
+		return false
+	}
+	if tier == TierBalanced {
+		return trigger == TriggerManual
+	}
+	return true
+}
+
+// pass2Decision decides which pass-2 steps TierAggressive needs after pass-1 settles.
+// When kernel page-list stats are unavailable, it falls back to the unconditional ADR-0006 pass-2.
+func pass2Decision(flushAllowed bool, stats MemoryListStats) (doFlush bool, doPurge bool) {
+	if !stats.Valid {
+		return flushAllowed, true
+	}
+	doFlush = flushAllowed && stats.ModifiedBytes >= pass2MinModifiedBytes
+	doPurge = doFlush || stats.StandbyBytes >= pass2MinStandbyBytes
+	return doFlush, doPurge
+}
+
+// computePercent calculates floor(used / total * 100), clamped to [0, 100].
+func computePercent(used, total uint64) uint32 {
+	if total == 0 || used == 0 {
+		return 0
+	}
+	if used >= total {
+		return 100
+	}
+	pct := uint32((float64(used) * 100.0) / float64(total))
+	if pct > 100 {
+		return 100
+	}
+	return pct
+}
+
+// isDiskSpaceSafe reports whether freeBytes/totalBytes meets both the absolute MB floor
+// and free percentage floor configured for FlushModifiedList protection.
+func isDiskSpaceSafe(freeBytes, totalBytes, minFreeMB uint64, minFreePct uint32) bool {
+	if minFreeMB == 0 && minFreePct == 0 {
+		return true
+	}
+	if minFreeMB > 0 && freeBytes < minFreeMB*1024*1024 {
+		return false
+	}
+	if minFreePct > 0 && totalBytes > 0 && computePercent(freeBytes, totalBytes) < minFreePct {
+		return false
+	}
+	return true
+}
+
+// isShellWindowClass reports whether className belongs to the Windows desktop or taskbar shell.
+func isShellWindowClass(className string) bool {
+	switch strings.ToLower(strings.TrimSpace(className)) {
+	case "progman", "workerw", "shell_traywnd", "shell_secondarytraywnd":
+		return true
+	default:
+		return false
+	}
+}
+
+// isBorderlessFullscreenRect reports whether a foreground window covering monitor bounds
+// represents a borderless fullscreen app rather than a normal maximized window over an auto-hide taskbar.
+func isBorderlessFullscreenRect(winLeft, winTop, winRight, winBottom, monLeft, monTop, monRight, monBottom, workLeft, workTop, workRight, workBottom int32, hasCaption, hasThickFrame bool) bool {
+	if monRight <= monLeft || monBottom <= monTop {
+		return false
+	}
+	coversMonitor := winLeft <= monLeft && winTop <= monTop && winRight >= monRight && winBottom >= monBottom
+	if !coversMonitor {
+		return false
+	}
+	// If the taskbar visibly reserves work area, covering the full monitor proves the window sits over the taskbar.
+	workEqualsMonitor := workLeft == monLeft && workTop == monTop && workRight == monRight && workBottom == monBottom
+	if workEqualsMonitor && hasCaption && hasThickFrame {
+		return false
+	}
+	return true
+}
+
+// kernelStepOptions configures the tiered kernel cleanup sequence.
+type kernelStepOptions struct {
+	Tier                 CleanupTier
+	Trigger              TriggerSource
+	IncludeGlobalEmptyWS bool
+	DiskSafeForFlush     bool
+	Settle               func()
+	QueryMemoryList      func() MemoryListStats
+}
+
+func runCombinePhysicalMemory(setInfo setSystemInformation) (int, []KernelFailure) {
+	var combineInfo memoryCombineInfoEx
+	if status := setInfo(systemCombinePhysicalMemoryInformation, unsafe.Pointer(&combineInfo), unsafe.Sizeof(combineInfo)); status == 0 {
+		return 1, nil
+	} else {
+		return 0, []KernelFailure{{Step: stepCombinePhysicalMemory, Status: status}}
+	}
+}
+
+// runPostCombineKernelSteps runs the cache/list cleanup steps that execute after CombinePhysicalMemory
+// and per-process working-set trimming (or global MemoryEmptyWorkingSets).
+// It returns (succeededSteps, failures, alreadySettled).
+func runPostCombineKernelSteps(opts kernelStepOptions, setInfo setSystemInformation) (int, []KernelFailure, bool) {
 	failures := []KernelFailure{}
 	succeeded := 0
 
@@ -165,12 +287,14 @@ func runKernelSteps(tier CleanupTier, includeGlobalEmptyWS bool, settle func(), 
 		}
 	}
 
-	if includeGlobalEmptyWS {
+	if opts.IncludeGlobalEmptyWS {
 		cmd := memoryEmptyWorkingSets
 		runStep(stepEmptyWorkingSets, systemMemoryListInformation, unsafe.Pointer(&cmd), unsafe.Sizeof(cmd))
 	}
 
-	if tier == TierBalanced || tier == TierAggressive {
+	flushAllowed := shouldFlushModified(opts.Tier, opts.Trigger, opts.DiskSafeForFlush)
+
+	if opts.Tier == TierBalanced || opts.Tier == TierAggressive {
 		cacheInfo := systemFileCacheInfo{
 			MinimumWorkingSet: ^uintptr(0),
 			MaximumWorkingSet: ^uintptr(0),
@@ -178,11 +302,13 @@ func runKernelSteps(tier CleanupTier, includeGlobalEmptyWS bool, settle func(), 
 		runStep(stepFlushFileCache, systemFileCacheInformation, unsafe.Pointer(&cacheInfo), unsafe.Sizeof(cacheInfo))
 		runStep(stepFlushRegistryCache, systemRegistryReconciliationInformation, nil, 0)
 
-		cmd := memoryFlushModifiedList
-		runStep(stepFlushModifiedList, systemMemoryListInformation, unsafe.Pointer(&cmd), unsafe.Sizeof(cmd))
+		if flushAllowed {
+			cmd := memoryFlushModifiedList
+			runStep(stepFlushModifiedList, systemMemoryListInformation, unsafe.Pointer(&cmd), unsafe.Sizeof(cmd))
+		}
 	}
 
-	if tier == TierAggressive {
+	if opts.Tier == TierAggressive {
 		cmd := memoryPurgeStandbyList
 		runStep(stepPurgeStandbyList, systemMemoryListInformation, unsafe.Pointer(&cmd), unsafe.Sizeof(cmd))
 	} else {
@@ -191,21 +317,41 @@ func runKernelSteps(tier CleanupTier, includeGlobalEmptyWS bool, settle func(), 
 		runStep(stepPurgeLowPriorityStandbyList, systemMemoryListInformation, unsafe.Pointer(&cmd), unsafe.Sizeof(cmd))
 	}
 
-	var combineInfo memoryCombineInfoEx
-	runStep(stepCombinePhysicalMemory, systemCombinePhysicalMemoryInformation, unsafe.Pointer(&combineInfo), unsafe.Sizeof(combineInfo))
-
-	if tier == TierAggressive {
-		if settle != nil {
-			settle()
+	alreadySettled := false
+	if opts.Tier == TierAggressive {
+		if opts.Settle != nil {
+			opts.Settle()
 		}
-		cmd := memoryFlushModifiedList
-		runStep(stepFlushModifiedList, systemMemoryListInformation, unsafe.Pointer(&cmd), unsafe.Sizeof(cmd))
-
-		cmd = memoryPurgeStandbyList
-		runStep(stepPurgeStandbyList, systemMemoryListInformation, unsafe.Pointer(&cmd), unsafe.Sizeof(cmd))
+		var stats MemoryListStats
+		if opts.QueryMemoryList != nil {
+			stats = opts.QueryMemoryList()
+		}
+		doFlush, doPurge := pass2Decision(flushAllowed, stats)
+		if doFlush {
+			cmd := memoryFlushModifiedList
+			runStep(stepFlushModifiedList, systemMemoryListInformation, unsafe.Pointer(&cmd), unsafe.Sizeof(cmd))
+		}
+		if doPurge {
+			cmd := memoryPurgeStandbyList
+			runStep(stepPurgeStandbyList, systemMemoryListInformation, unsafe.Pointer(&cmd), unsafe.Sizeof(cmd))
+		}
+		if !doFlush && !doPurge {
+			alreadySettled = true
+		}
 	}
 
-	return kernelOutcome(succeeded), failures
+	return succeeded, failures, alreadySettled
+}
+
+// runKernelSteps runs the full kernel cleanup sequence (CombinePhysicalMemory first, then post-combine steps).
+// A failing step does not stop the remaining steps so failures remain observable.
+func runKernelSteps(opts kernelStepOptions, setInfo setSystemInformation) (KernelOutcome, []KernelFailure) {
+	combineOK, combineFails := runCombinePhysicalMemory(setInfo)
+	postOK, postFails, _ := runPostCombineKernelSteps(opts, setInfo)
+	failures := make([]KernelFailure, 0, len(combineFails)+len(postFails))
+	failures = append(failures, combineFails...)
+	failures = append(failures, postFails...)
+	return kernelOutcome(combineOK + postOK), failures
 }
 
 func kernelOutcome(succeeded int) KernelOutcome {
@@ -217,13 +363,16 @@ func kernelOutcome(succeeded int) KernelOutcome {
 
 // systemProbe is the seam around the external reads runMemoryOptimization needs.
 type systemProbe struct {
-	snapshot func() MemorySnapshot
-	elevated func() bool
-	trim     func(tier CleanupTier, trigger TriggerSource) (trimmed int, skipped int)
-	settle   func()
+	snapshot        func() MemorySnapshot
+	elevated        func() bool
+	trim            func(tier CleanupTier, trigger TriggerSource) (trimmed int, skipped int)
+	settle          func()
+	canFlushDisk    func() bool
+	memoryListStats func() MemoryListStats
 }
 
-// runMemoryOptimization orchestrates privilege setup -> working-set reclamation -> tiered kernel cleanup -> settle.
+// runMemoryOptimization orchestrates privilege setup -> CombinePhysicalMemory -> working-set reclamation ->
+// tiered kernel cleanup -> settle.
 func runMemoryOptimization(tier CleanupTier, trigger TriggerSource, privileges enablePrivileges, setInfo setSystemInformation, probe systemProbe) OptimizeResult {
 	before := probe.snapshot()
 	elevated := probe.elevated()
@@ -235,6 +384,13 @@ func runMemoryOptimization(tier CleanupTier, trigger TriggerSource, privileges e
 
 	useGlobalKernelEmptyWS := elevated && tier == TierAggressive && trigger == TriggerManual
 
+	var combineOK int
+	var combineFails []KernelFailure
+	if elevated {
+		// Deduplicate active resident pages before trimming/emptying working sets (ADR-0007).
+		combineOK, combineFails = runCombinePhysicalMemory(setInfo)
+	}
+
 	var trimmed, skipped int
 	if !useGlobalKernelEmptyWS {
 		trimmed, skipped = probe.trim(tier, trigger)
@@ -242,14 +398,28 @@ func runMemoryOptimization(tier CleanupTier, trigger TriggerSource, privileges e
 
 	kernel := KernelSkipped
 	failures := []KernelFailure{}
+	alreadySettled := false
 	if elevated {
-		var stepFails []KernelFailure
-		kernel, stepFails = runKernelSteps(tier, useGlobalKernelEmptyWS, probe.settle, setInfo)
+		diskSafe := true
+		if shouldFlushModified(tier, trigger, true) && probe.canFlushDisk != nil {
+			diskSafe = probe.canFlushDisk()
+		}
+		postOK, stepFails, settled := runPostCombineKernelSteps(kernelStepOptions{
+			Tier:                 tier,
+			Trigger:              trigger,
+			IncludeGlobalEmptyWS: useGlobalKernelEmptyWS,
+			DiskSafeForFlush:     diskSafe,
+			Settle:               probe.settle,
+			QueryMemoryList:      probe.memoryListStats,
+		}, setInfo)
+		alreadySettled = settled
+		kernel = kernelOutcome(combineOK + postOK)
 		failures = append(failures, privFails...)
+		failures = append(failures, combineFails...)
 		failures = append(failures, stepFails...)
 	}
 
-	if probe.settle != nil {
+	if !alreadySettled && probe.settle != nil {
 		probe.settle()
 	}
 	after := probe.snapshot()

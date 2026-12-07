@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -22,15 +23,26 @@ var (
 	procCloseHandle                  = modKernel32.NewProc("CloseHandle")
 	procGetCurrentProcess            = modKernel32.NewProc("GetCurrentProcess")
 	procCreateMutexW                 = modKernel32.NewProc("CreateMutexW")
+	procGetDiskFreeSpaceExW          = modKernel32.NewProc("GetDiskFreeSpaceExW")
 	procEmptyWorkingSet              = modPsapi.NewProc("EmptyWorkingSet")
 	procGetProcessMemoryInfo         = modPsapi.NewProc("GetProcessMemoryInfo")
 	procNtSetSystemInformation       = modNtdll.NewProc("NtSetSystemInformation")
+	procNtQuerySystemInformation     = modNtdll.NewProc("NtQuerySystemInformation")
 	procOpenProcessToken             = modAdvapi32.NewProc("OpenProcessToken")
 	procLookupPrivilegeValueW        = modAdvapi32.NewProc("LookupPrivilegeValueW")
 	procAdjustTokenPrivileges        = modAdvapi32.NewProc("AdjustTokenPrivileges")
 	procGetTokenInformation          = modAdvapi32.NewProc("GetTokenInformation")
 	procShellExecuteW                = modShell32.NewProc("ShellExecuteW")
 	procSHQueryUserNotificationState = modShell32.NewProc("SHQueryUserNotificationState")
+	procGetDesktopWindow             = modUser32.NewProc("GetDesktopWindow")
+	procGetShellWindow               = modUser32.NewProc("GetShellWindow")
+	procGetWindowRect                = modUser32.NewProc("GetWindowRect")
+	procGetClassNameW                = modUser32.NewProc("GetClassNameW")
+	procMonitorFromWindow            = modUser32.NewProc("MonitorFromWindow")
+	procGetMonitorInfoW              = modUser32.NewProc("GetMonitorInfoW")
+	procIsWindowVisible              = modUser32.NewProc("IsWindowVisible")
+	procIsIconic                     = modUser32.NewProc("IsIconic")
+	procGetWindowLongW               = modUser32.NewProc("GetWindowLongW")
 )
 
 const (
@@ -48,6 +60,11 @@ const (
 	qunsBusy                 = 2
 	qunsRunningD3DFullScreen = 3
 	qunsPresentationMode     = 4
+
+	monitorDefaultToNearest = 2
+	gwlStyle                = ^uintptr(15) // GWL_STYLE (-16)
+	wsCaption               = 0x00C00000
+	wsThickFrame            = 0x00040000
 )
 
 type memoryStatusEx struct {
@@ -103,6 +120,25 @@ type tokenPrivileges struct {
 	Privileges     [1]luidAndAttributes
 }
 
+// systemMemoryListInfo matches Windows 8/10/11 SYSTEM_MEMORY_LIST_INFORMATION.
+type systemMemoryListInfo struct {
+	ZeroPageCount             uintptr
+	FreePageCount             uintptr
+	ModifiedPageCount         uintptr
+	ModifiedNoWritePageCount  uintptr
+	BadPageCount              uintptr
+	PageCountByPriority       [8]uintptr
+	RepurposedPagesByPriority [8]uintptr
+	ModifiedPageCountPageFile uintptr
+}
+
+type monitorInfo struct {
+	Size    uint32
+	Monitor rect
+	Work    rect
+	Flags   uint32
+}
+
 func getMemorySnapshot() MemorySnapshot {
 	var st memoryStatusEx
 	st.Length = uint32(unsafe.Sizeof(st))
@@ -114,11 +150,19 @@ func getMemorySnapshot() MemorySnapshot {
 	if st.TotalPhys >= st.AvailPhys {
 		used = st.TotalPhys - st.AvailPhys
 	}
+	commitLimit := st.TotalPageFile
+	commitTotal := uint64(0)
+	if commitLimit >= st.AvailPageFile {
+		commitTotal = commitLimit - st.AvailPageFile
+	}
 	return MemorySnapshot{
-		TotalBytes: st.TotalPhys,
-		AvailBytes: st.AvailPhys,
-		UsedBytes:  used,
-		LoadPct:    st.MemoryLoad,
+		TotalBytes:       st.TotalPhys,
+		AvailBytes:       st.AvailPhys,
+		UsedBytes:        used,
+		LoadPct:          st.MemoryLoad,
+		CommitTotalBytes: commitTotal,
+		CommitLimitBytes: commitLimit,
+		CommitPct:        computePercent(commitTotal, commitLimit),
 	}
 }
 
@@ -239,16 +283,129 @@ func getForegroundPID() uint32 {
 	return pid
 }
 
+func queryMemoryListStats() MemoryListStats {
+	if procNtQuerySystemInformation.Find() != nil {
+		return MemoryListStats{}
+	}
+	var info systemMemoryListInfo
+	var retLen uint32
+	status, _, _ := procNtQuerySystemInformation.Call(
+		systemMemoryListInformation,
+		uintptr(unsafe.Pointer(&info)),
+		unsafe.Sizeof(info),
+		uintptr(unsafe.Pointer(&retLen)),
+	)
+	if status != 0 {
+		return MemoryListStats{}
+	}
+	pageSize := uint64(os.Getpagesize())
+	if pageSize == 0 {
+		pageSize = 4096
+	}
+	var standbyPages uint64
+	for _, count := range info.PageCountByPriority {
+		standbyPages += uint64(count)
+	}
+	return MemoryListStats{
+		Valid:                   true,
+		FreeBytes:               (uint64(info.ZeroPageCount) + uint64(info.FreePageCount)) * pageSize,
+		ModifiedBytes:           uint64(info.ModifiedPageCount) * pageSize,
+		StandbyBytes:            standbyPages * pageSize,
+		LowPriorityStandbyBytes: uint64(info.PageCountByPriority[0]) * pageSize,
+	}
+}
+
+func isSystemDiskSafeForFlush(minFreeMB uint64, minFreePct uint32) bool {
+	if minFreeMB == 0 && minFreePct == 0 {
+		return true
+	}
+	if procGetDiskFreeSpaceExW.Find() != nil {
+		return true
+	}
+	drive := strings.TrimSpace(os.Getenv("SystemDrive"))
+	if drive == "" {
+		drive = "C:"
+	}
+	if !strings.HasSuffix(drive, `\`) {
+		drive += `\`
+	}
+	rootPtr, err := syscall.UTF16PtrFromString(drive)
+	if err != nil {
+		return true
+	}
+	var freeAvail, totalBytes, totalFree uint64
+	r, _, _ := procGetDiskFreeSpaceExW.Call(
+		uintptr(unsafe.Pointer(rootPtr)),
+		uintptr(unsafe.Pointer(&freeAvail)),
+		uintptr(unsafe.Pointer(&totalBytes)),
+		uintptr(unsafe.Pointer(&totalFree)),
+	)
+	if r == 0 {
+		return true
+	}
+	return isDiskSpaceSafe(freeAvail, totalBytes, minFreeMB, minFreePct)
+}
+
+func isForegroundBorderlessFullscreen() bool {
+	hwnd, _, _ := procGetForegroundWindow.Call()
+	if hwnd == 0 {
+		return false
+	}
+	if desktop, _, _ := procGetDesktopWindow.Call(); hwnd == desktop {
+		return false
+	}
+	if shell, _, _ := procGetShellWindow.Call(); hwnd == shell {
+		return false
+	}
+	if vis, _, _ := procIsWindowVisible.Call(hwnd); vis == 0 {
+		return false
+	}
+	if iconic, _, _ := procIsIconic.Call(hwnd); iconic != 0 {
+		return false
+	}
+
+	var classBuf [128]uint16
+	if n, _, _ := procGetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&classBuf[0])), uintptr(len(classBuf))); n > 0 {
+		if isShellWindowClass(syscall.UTF16ToString(classBuf[:n])) {
+			return false
+		}
+	}
+
+	var winRect rect
+	if r, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&winRect))); r == 0 {
+		return false
+	}
+	hMon, _, _ := procMonitorFromWindow.Call(hwnd, monitorDefaultToNearest)
+	if hMon == 0 {
+		return false
+	}
+	var mi monitorInfo
+	mi.Size = uint32(unsafe.Sizeof(mi))
+	if r, _, _ := procGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi))); r == 0 {
+		return false
+	}
+
+	style, _, _ := procGetWindowLongW.Call(hwnd, gwlStyle)
+	hasCaption := (style & wsCaption) == wsCaption
+	hasThickFrame := (style & wsThickFrame) != 0
+
+	return isBorderlessFullscreenRect(
+		winRect.Left, winRect.Top, winRect.Right, winRect.Bottom,
+		mi.Monitor.Left, mi.Monitor.Top, mi.Monitor.Right, mi.Monitor.Bottom,
+		mi.Work.Left, mi.Work.Top, mi.Work.Right, mi.Work.Bottom,
+		hasCaption, hasThickFrame,
+	)
+}
+
 func isFullscreenOrBusy() bool {
-	if procSHQueryUserNotificationState.Find() != nil {
-		return false
+	if procSHQueryUserNotificationState.Find() == nil {
+		var state uint32
+		hr, _, _ := procSHQueryUserNotificationState.Call(uintptr(unsafe.Pointer(&state)))
+		if hr == 0 && (state == qunsBusy || state == qunsRunningD3DFullScreen || state == qunsPresentationMode) {
+			return true
+		}
 	}
-	var state uint32
-	hr, _, _ := procSHQueryUserNotificationState.Call(uintptr(unsafe.Pointer(&state)))
-	if hr != 0 {
-		return false
-	}
-	return state == qunsBusy || state == qunsRunningD3DFullScreen || state == qunsPresentationMode
+	return isForegroundBorderlessFullscreen()
 }
 
 func listProcesses() []ProcessInfo {
@@ -334,6 +491,10 @@ func liveSystemProbe(cfg Config, overrideForegroundPID uint32) systemProbe {
 		settle: func() {
 			time.Sleep(150 * time.Millisecond)
 		},
+		canFlushDisk: func() bool {
+			return isSystemDiskSafeForFlush(normCfg.MinDiskFreeMB, normCfg.MinDiskFreePct)
+		},
+		memoryListStats: queryMemoryListStats,
 	}
 }
 

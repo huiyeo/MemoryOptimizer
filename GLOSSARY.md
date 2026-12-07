@@ -8,7 +8,7 @@ MemoryOptimizer 的领域词汇。Issue、refactor 提案、测试名在命名�
 
 ## MemorySnapshot
 
-一次 `GlobalMemoryStatusEx` 采样：物理内存总量、可用量、已用量与占用百分比。
+一次 `GlobalMemoryStatusEx` 采样：物理内存总量、可用量、已用量、占用百分比，以及提交内存总量（Commit Charge）、提交上限（Commit Limit）与提交占用百分比。
 
 ## KernelOutcome
 

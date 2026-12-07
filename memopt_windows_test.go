@@ -19,3 +19,26 @@ func TestSelectBestICOImageFromEmbeddedAsset(t *testing.T) {
 		t.Fatalf("expected embedded app.ico to yield a valid 16x16 image")
 	}
 }
+
+func TestGetMemorySnapshotPopulatesCommitStats(t *testing.T) {
+	snap := getMemorySnapshot()
+	if snap.TotalBytes == 0 || snap.CommitLimitBytes == 0 {
+		t.Fatalf("expected non-zero physical and commit totals, got %+v", snap)
+	}
+	if snap.CommitTotalBytes > snap.CommitLimitBytes || snap.CommitPct > 100 {
+		t.Fatalf("invalid commit stats: %+v", snap)
+	}
+}
+
+func TestSystemDiskSafeGuardRespectsDisabledThreshold(t *testing.T) {
+	if !isSystemDiskSafeForFlush(0, 0) {
+		t.Fatalf("disabled disk guard must return true")
+	}
+	// Smoke-test live Win32 probes (read-only, no system mutation).
+	_ = isSystemDiskSafeForFlush(2048, 5)
+	_ = isFullscreenOrBusy()
+	stats := queryMemoryListStats()
+	if stats.Valid && stats.FreeBytes == 0 && stats.StandbyBytes == 0 {
+		t.Fatalf("unexpected all-zero valid kernel memory list stats: %+v", stats)
+	}
+}

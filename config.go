@@ -18,6 +18,10 @@ type Config struct {
 	BalancedFloorAvailMB  uint64   `json:"balanced_floor_avail_mb"`
 	AggressiveLoadPct     uint32   `json:"aggressive_load_pct"`
 	AggressiveMaxAvailMB  uint64   `json:"aggressive_max_avail_mb"`
+	CommitBalancedPct     uint32   `json:"commit_balanced_pct"`
+	CommitAggressivePct   uint32   `json:"commit_aggressive_pct"`
+	MinDiskFreeMB         uint64   `json:"min_disk_free_mb"`
+	MinDiskFreePct        uint32   `json:"min_disk_free_pct"`
 	CooldownSec           int      `json:"cooldown_sec"`
 	AggressiveCooldownSec int      `json:"aggressive_cooldown_sec"`
 	MaxBackoffSec         int      `json:"max_backoff_sec"`
@@ -43,6 +47,10 @@ func DefaultConfig() Config {
 		BalancedFloorAvailMB:  1536,
 		AggressiveLoadPct:     92,
 		AggressiveMaxAvailMB:  1024,
+		CommitBalancedPct:     82,
+		CommitAggressivePct:   90,
+		MinDiskFreeMB:         2048,
+		MinDiskFreePct:        5,
 		CooldownSec:           300,
 		AggressiveCooldownSec: 600,
 		MaxBackoffSec:         1800,
@@ -85,6 +93,18 @@ func (c Config) Normalize() Config {
 	}
 	if c.AggressiveMaxAvailMB == 0 {
 		c.AggressiveMaxAvailMB = def.AggressiveMaxAvailMB
+	}
+	if c.CommitBalancedPct == 0 || c.CommitBalancedPct > 100 {
+		c.CommitBalancedPct = def.CommitBalancedPct
+	}
+	if c.CommitAggressivePct == 0 || c.CommitAggressivePct > 100 {
+		c.CommitAggressivePct = def.CommitAggressivePct
+	}
+	if c.CommitAggressivePct < c.CommitBalancedPct {
+		c.CommitAggressivePct = c.CommitBalancedPct
+	}
+	if c.MinDiskFreePct > 50 {
+		c.MinDiskFreePct = def.MinDiskFreePct
 	}
 	if c.CooldownSec < 30 {
 		c.CooldownSec = def.CooldownSec

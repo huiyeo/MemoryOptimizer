@@ -48,8 +48,36 @@ func TestConfigPartialLoadAndNormalize(t *testing.T) {
 	if cfg.LightLoadPct != 75 || cfg.RespectFullscreen != true {
 		t.Fatalf("omitted defaults were lost: %+v", cfg)
 	}
+	if cfg.CommitBalancedPct != 82 || cfg.CommitAggressivePct != 90 || cfg.MinDiskFreeMB != 2048 || cfg.MinDiskFreePct != 5 {
+		t.Fatalf("omitted commit/disk defaults were lost: %+v", cfg)
+	}
 	if len(cfg.ProtectedProcesses) != 2 || cfg.ProtectedProcesses[0] != "obs64.exe" {
 		t.Fatalf("ProtectedProcesses = %v", cfg.ProtectedProcesses)
+	}
+}
+
+func TestConfigAllowsExplicitZeroDiskGuard(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	content := `{
+  "min_disk_free_mb": 0,
+  "min_disk_free_pct": 0,
+  "commit_balanced_pct": 88,
+  "commit_aggressive_pct": 80
+}`
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig error = %v", err)
+	}
+	if cfg.MinDiskFreeMB != 0 || cfg.MinDiskFreePct != 0 {
+		t.Fatalf("explicit zero disk guard should be preserved, got MB=%d pct=%d", cfg.MinDiskFreeMB, cfg.MinDiskFreePct)
+	}
+	if cfg.CommitAggressivePct != cfg.CommitBalancedPct {
+		t.Fatalf("CommitAggressivePct (%d) must not be below CommitBalancedPct (%d)", cfg.CommitAggressivePct, cfg.CommitBalancedPct)
 	}
 }
 
