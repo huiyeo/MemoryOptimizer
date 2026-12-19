@@ -178,7 +178,9 @@ go build -trimpath -ldflags "-s -w -H=windowsgui" -o MemoryOptimizer.exe .
 ├── autostart_xml.go       # 计划任务 XML 模板生成
 ├── icon_windows.go        # 嵌入托盘图标资源解析与加载
 ├── scripts/
-│   └── check.sh           # 本地与 CI 共用的统一门禁脚本
+│   ├── check.sh           # 本地与 CI 共用的统一门禁脚本
+│   ├── smoke.ps1          # Windows --once 端到端冒烟验证脚本
+│   └── test-windows-wsl.sh # WSL2 本机互操作实测 Windows 用例脚本
 ├── .githooks/
 │   └── pre-commit         # 提交前快速格式、禁令与测试钩子
 ├── GLOSSARY.md            # 领域术语表

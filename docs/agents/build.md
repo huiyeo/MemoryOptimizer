@@ -20,16 +20,13 @@ git config core.hooksPath .githooks
 
 ## 分支 2：WSL2（存在 `/mnt/c`）
 
-先运行 `./scripts/check.sh`。如需在本机实测 `*_windows_test.go`，先交叉编译并复制到 NTFS 临时路径（避免直接从 `\\wsl.localhost\...` 拉起 `.exe` 卡死），再切换至 `/mnt/c` 执行：
+先运行 `./scripts/check.sh`。如需在本机实测 `*_windows_test.go`，直接运行（须在非沙箱权限下执行）：
 
 ```bash
-GOOS=windows GOARCH=amd64 go test -c -o .cache/gotmp/memopt_test.exe .
-cp .cache/gotmp/memopt_test.exe /mnt/c/Windows/Temp/memopt_test.exe
-(cd /mnt/c && WSL_INTEROP=/run/WSL/2_interop timeout 30 /mnt/c/Windows/Temp/memopt_test.exe -test.v -test.count=1)
-rm -f .cache/gotmp/memopt_test.exe /mnt/c/Windows/Temp/memopt_test.exe
+./scripts/test-windows-wsl.sh
 ```
 
-若当前终端继承的 `WSL_INTEROP` 套接字失效，改用 `/run/WSL/2_interop`（或 `/run/WSL/1_interop`）。
+脚本会自动探测可用的 `WSL_INTEROP` 套接字、交叉编译测试二进制并复制到 `/mnt/c/Windows/Temp/`（避免直接从 `\\wsl.localhost\...` 拉起 `.exe` 卡死），带 30 秒超时运行并在退出时自动清理临时 `.exe`。
 
 ## 分支 3：Windows 原生沙箱
 

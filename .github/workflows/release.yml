@@ -44,36 +44,7 @@ jobs:
         run: go build -trimpath -ldflags "-s -w -H=windowsgui" -o MemoryOptimizer.exe .
 
       - name: Windows 端到端冒烟测试（--once）
-        run: |
-          $smokeAppData = Join-Path $env:RUNNER_TEMP "smoke-appdata"
-          New-Item -ItemType Directory -Force $smokeAppData | Out-Null
-          $env:APPDATA = $smokeAppData
-          $exe = Join-Path $PWD "MemoryOptimizer.exe"
-          $proc = Start-Process -FilePath $exe -ArgumentList "--once","--tier=light","--no-elevate" -PassThru
-          if (-not $proc.WaitForExit(30000)) {
-            $proc.Kill()
-            Write-Error "Smoke test timed out after 30s"
-            exit 1
-          }
-          if ($proc.ExitCode -ne 0) {
-            Write-Error "Smoke test exited with code $($proc.ExitCode)"
-            exit 1
-          }
-          $histPath = Join-Path $smokeAppData "MemoryOptimizer\history.jsonl"
-          if (-not (Test-Path $histPath)) {
-            Write-Error "Expected history file not created: $histPath"
-            exit 1
-          }
-          $lines = @(Get-Content $histPath | Where-Object { $_.Trim() -ne "" })
-          if ($lines.Count -lt 1) {
-            Write-Error "history.jsonl is empty"
-            exit 1
-          }
-          $entry = $lines[-1] | ConvertFrom-Json
-          if ($entry.tier -ne "light" -or $entry.verdict -ne "unknown") {
-            Write-Error "Unexpected history entry: $($lines[-1])"
-            exit 1
-          }
+        run: .\scripts\smoke.ps1 -ExePath "$PWD\MemoryOptimizer.exe"
 
       - name: 生成 SHA256 校验
         run: |
