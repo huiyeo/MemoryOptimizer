@@ -6,16 +6,28 @@ import (
 	"unicode/utf8"
 )
 
-// SmartGuard implements sustained pressure evaluation and ThrashingGuard backoff.
+// CommitLevel classifies instantaneous commit-charge alert severity.
+type CommitLevel uint8
+
+const (
+	CommitOK CommitLevel = iota
+	CommitWarn
+	CommitCritical
+)
+
+// SmartGuard implements sustained pressure evaluation, commit alerting, and ThrashingGuard backoff.
 type SmartGuard struct {
-	cfg            Config
-	sustainCount   int
-	cooldownUntil  time.Time
-	backoffLevel   int
-	tierCap        CleanupTier
-	lastResult     *OptimizeResult
-	lastAssessment *EffectAssessment
-	lastRunAt      time.Time
+	cfg              Config
+	sustainCount     int
+	cooldownUntil    time.Time
+	backoffLevel     int
+	tierCap          CleanupTier
+	lastResult       *OptimizeResult
+	lastAssessment   *EffectAssessment
+	lastRunAt        time.Time
+	commitSustain    int
+	commitAlertUntil time.Time
+	lastCommitLevel  CommitLevel
 }
 
 // NewSmartGuard constructs a SmartGuard using normalized configuration.
@@ -41,8 +53,7 @@ func (g *SmartGuard) DesiredTier(snap MemorySnapshot, fullscreen bool) (CleanupT
 	}
 	availMB := snap.AvailBytes / (1024 * 1024)
 
-	commitEmergency := snap.CommitLimitBytes > 0 && snap.CommitPct >= g.cfg.CommitAggressivePct
-	if (snap.LoadPct >= g.cfg.AggressiveLoadPct && availMB < g.cfg.AggressiveMaxAvailMB) || commitEmergency {
+	if snap.LoadPct >= g.cfg.AggressiveLoadPct && availMB < g.cfg.AggressiveMaxAvailMB {
 		if fullscreen && g.cfg.RespectFullscreen {
 			// Emergency gentle fallback while keeping fullscreen experiences smooth.
 			return TierLight, true
@@ -54,8 +65,7 @@ func (g *SmartGuard) DesiredTier(snap MemorySnapshot, fullscreen bool) (CleanupT
 		return TierLight, false
 	}
 
-	commitBalanced := snap.CommitLimitBytes > 0 && snap.CommitPct >= g.cfg.CommitBalancedPct && availMB < g.cfg.BalancedMaxAvailMB
-	if (snap.LoadPct >= g.cfg.BalancedLoadPct && availMB < g.cfg.BalancedMaxAvailMB) || availMB < g.cfg.BalancedFloorAvailMB || commitBalanced {
+	if (snap.LoadPct >= g.cfg.BalancedLoadPct && availMB < g.cfg.BalancedMaxAvailMB) || availMB < g.cfg.BalancedFloorAvailMB {
 		return TierBalanced, true
 	}
 
@@ -66,6 +76,37 @@ func (g *SmartGuard) DesiredTier(snap MemorySnapshot, fullscreen bool) (CleanupT
 	return TierLight, false
 }
 
+// EvaluateCommit checks whether sustained commit-charge pressure should raise a balloon alert.
+// Commit charge is not reduced by working-set trimming or list purges, so it is decoupled from cleanup tiers.
+func (g *SmartGuard) EvaluateCommit(now time.Time, snap MemorySnapshot) (CommitLevel, bool) {
+	if snap.CommitLimitBytes == 0 || snap.CommitPct < g.cfg.CommitWarnPct {
+		g.commitSustain = 0
+		g.lastCommitLevel = CommitOK
+		return CommitOK, false
+	}
+
+	level := CommitWarn
+	if snap.CommitPct >= g.cfg.CommitCriticalPct {
+		level = CommitCritical
+	}
+
+	g.commitSustain++
+	if g.commitSustain < g.cfg.SustainSamples {
+		return level, false
+	}
+
+	g.commitSustain = 0
+	inCooldown := !g.commitAlertUntil.IsZero() && now.Before(g.commitAlertUntil)
+	escalated := level > g.lastCommitLevel && g.lastCommitLevel != CommitOK
+	if inCooldown && !escalated {
+		return level, false
+	}
+
+	g.lastCommitLevel = level
+	g.commitAlertUntil = now.Add(time.Duration(g.cfg.CommitAlertCooldownSec) * time.Second)
+	return level, true
+}
+
 // Evaluate checks whether SmartGuard should trigger an automatic optimization at now.
 func (g *SmartGuard) Evaluate(now time.Time, snap MemorySnapshot, fullscreen bool) (CleanupTier, bool) {
 	if !g.cfg.SmartEnabled {
@@ -73,8 +114,7 @@ func (g *SmartGuard) Evaluate(now time.Time, snap MemorySnapshot, fullscreen boo
 		return TierLight, false
 	}
 
-	commitHealthy := snap.CommitLimitBytes == 0 || snap.CommitPct < g.cfg.CommitBalancedPct
-	if snap.TotalBytes > 0 && snap.LoadPct < g.cfg.ResetLoadPct && commitHealthy {
+	if snap.TotalBytes > 0 && snap.LoadPct < g.cfg.ResetLoadPct {
 		g.backoffLevel = 0
 		g.tierCap = TierAggressive
 	}

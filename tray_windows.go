@@ -46,6 +46,10 @@ const (
 	nifMessage = 0x00000001
 	nifIcon    = 0x00000002
 	nifTip     = 0x00000004
+	nifInfo    = 0x00000010
+
+	niifWarning          = 0x00000002
+	niifRespectQuietTime = 0x00000080
 
 	mfString       = 0x00000000
 	mfChecked      = 0x00000008
@@ -113,6 +117,9 @@ type trayAppState struct {
 	cfg                Config
 	guard              *SmartGuard
 	activity           *ActivityTracker
+	leakWatch          *LeakWatch
+	lastLeakSample     time.Time
+	pendingLeakAlerts  []LeakSuspect
 	fgHook             uintptr
 	fgHookCb           uintptr
 	history            []HistoryEntry
@@ -134,20 +141,34 @@ type trayAppState struct {
 
 var appTray *trayAppState
 
-func setTipText(nid *notifyIconDataW, text string) {
-	for i := range nid.SzTip {
-		nid.SzTip[i] = 0
+func setUTF16Fixed(dst []uint16, text string) {
+	for i := range dst {
+		dst[i] = 0
 	}
 	u16, err := syscall.UTF16FromString(text)
 	if err != nil {
 		return
 	}
 	n := len(u16)
-	if n > len(nid.SzTip) {
-		n = len(nid.SzTip)
+	if n > len(dst) {
+		n = len(dst)
 	}
-	copy(nid.SzTip[:n], u16[:n])
-	nid.SzTip[len(nid.SzTip)-1] = 0
+	copy(dst[:n], u16[:n])
+	if len(dst) > 0 {
+		dst[len(dst)-1] = 0
+	}
+}
+
+func setTipText(nid *notifyIconDataW, text string) {
+	setUTF16Fixed(nid.SzTip[:], text)
+}
+
+func (s *trayAppState) showBalloon(title, body string) {
+	nid := s.buildNID(nifInfo, "")
+	setUTF16Fixed(nid.SzInfoTitle[:], title)
+	setUTF16Fixed(nid.SzInfo[:], body)
+	nid.DwInfoFlags = niifWarning | niifRespectQuietTime
+	procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
 }
 
 func (s *trayAppState) buildNID(flags uint32, tip string) notifyIconDataW {
@@ -544,6 +565,33 @@ func trayWndProc(hwnd uintptr, uMsg uint32, wParam, lParam uintptr) uintptr {
 					s.startOptimization(tier, TriggerAuto, false, 0)
 				}
 			}
+
+			commitLevel, commitTrigger := s.guard.EvaluateCommit(now, snap)
+			leakDue := s.cfg.LeakWatchEnabled && (s.lastLeakSample.IsZero() || now.Sub(s.lastLeakSample) >= time.Duration(s.cfg.LeakSampleIntervalSec)*time.Second)
+			var procs []ProcessInfo
+			if commitTrigger || leakDue {
+				procs = listProcesses()
+			}
+			balloonSent := false
+			if commitTrigger {
+				title, body := formatCommitAlert(commitLevel, snap, topCommitProcesses(procs, commitAlertTopProcs))
+				s.showBalloon(title, body)
+				balloonSent = true
+			}
+			if leakDue {
+				s.lastLeakSample = now
+				guardList := NewProcessGuardList(s.cfg.ProtectedProcesses)
+				suspects := s.leakWatch.Observe(now, procs, s.cfg, guardList, uint32(os.Getpid()))
+				if len(suspects) > 0 {
+					s.pendingLeakAlerts = append(s.pendingLeakAlerts, suspects...)
+				}
+			}
+			if !balloonSent && len(s.pendingLeakAlerts) > 0 {
+				next := s.pendingLeakAlerts[0]
+				s.pendingLeakAlerts = s.pendingLeakAlerts[1:]
+				title, body := formatLeakAlert(next)
+				s.showBalloon(title, body)
+			}
 		} else if wParam == timerEffectID {
 			s.finalizePendingEffect(false)
 		}
@@ -617,6 +665,7 @@ func RunTrayApp(cfg Config, cfgPath string, mutexHandle uintptr) {
 		cfg:         normCfg,
 		guard:       NewSmartGuard(normCfg),
 		activity:    activity,
+		leakWatch:   NewLeakWatch(),
 		history:     history,
 		elevated:    isElevated(),
 		hIcon:       loadEmbeddedTrayIcon(int32(smIcon)),

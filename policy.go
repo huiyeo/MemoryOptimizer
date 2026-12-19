@@ -136,6 +136,13 @@ func NewProcessGuardList(userWhitelist []string) *ProcessGuardList {
 	return &ProcessGuardList{user: user}
 }
 
+// IsCoreProtected reports whether name is in the immutable Windows core protection list.
+func (g *ProcessGuardList) IsCoreProtected(name string) bool {
+	norm := strings.ToLower(strings.TrimSpace(name))
+	_, ok := coreProtectedProcesses[norm]
+	return ok
+}
+
 // IsProtected reports whether proc must be skipped during working-set trimming.
 func (g *ProcessGuardList) IsProtected(proc ProcessInfo, selfPID uint32, foregroundPID uint32, skipForeground bool) bool {
 	if proc.PID <= 4 {

@@ -1,6 +1,11 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+)
 
 func TestFormatFreedClampsToZero(t *testing.T) {
 	if got := formatFreed(-4096); got != "0 MB" {
@@ -93,5 +98,47 @@ func TestFormatHistorySummary(t *testing.T) {
 	neg := formatHistorySummary(HistorySummary{Runs: 1, Useful: 0, Retained: -4096})
 	if neg != "今日 1 次 · 净释放 0 MB · 有效 0/1" {
 		t.Fatalf("negative retained summary = %q", neg)
+	}
+}
+
+func TestFormatCommitAndLeakAlerts(t *testing.T) {
+	gb := uint64(1024 * 1024 * 1024)
+	procs := []ProcessInfo{
+		{PID: 1, Name: "small.exe", PrivateBytes: 200 * 1024 * 1024},
+		{PID: 2, Name: "chrome.exe", PrivateBytes: 12 * gb},
+		{PID: 3, Name: "code.exe", PrivateBytes: 4 * gb},
+		{PID: 4, Name: "java.exe", PrivateBytes: 3 * gb},
+		{PID: 5, Name: "zero.exe", PrivateBytes: 0},
+	}
+	top := topCommitProcesses(procs, commitAlertTopProcs)
+	if len(top) != 3 || top[0].Name != "chrome.exe" || top[1].Name != "code.exe" || top[2].Name != "java.exe" {
+		t.Fatalf("topCommitProcesses = %+v", top)
+	}
+
+	title, body := formatCommitAlert(CommitCritical, MemorySnapshot{
+		CommitTotalBytes: 58 * gb,
+		CommitLimitBytes: 64 * gb,
+		CommitPct:        91,
+	}, top)
+	if !strings.Contains(title, "91%") || !strings.Contains(body, "chrome.exe 12.00 GB") || !strings.Contains(body, "建议关闭") {
+		t.Fatalf("commit alert = (%q, %q)", title, body)
+	}
+	if utf8.RuneCountInString(title) > balloonTitleMaxRunes || utf8.RuneCountInString(body) > balloonBodyMaxRunes {
+		t.Fatalf("commit alert exceeds balloon limits")
+	}
+
+	longName := strings.Repeat("a", 120) + ".exe"
+	lt, lb := formatLeakAlert(LeakSuspect{
+		Name:         longName,
+		PID:          88,
+		PrivateBytes: 5 * gb,
+		GrowthBytes:  3 * gb,
+		Window:       30 * time.Minute,
+	})
+	if utf8.RuneCountInString(lt) > balloonTitleMaxRunes || utf8.RuneCountInString(lb) > balloonBodyMaxRunes {
+		t.Fatalf("leak alert exceeds balloon limits: title=%d body=%d", utf8.RuneCountInString(lt), utf8.RuneCountInString(lb))
+	}
+	if !strings.Contains(lb, "30 分钟") || !strings.Contains(lb, "3.00 GB") {
+		t.Fatalf("leak alert body = %q", lb)
 	}
 }

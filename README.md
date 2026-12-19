@@ -29,7 +29,7 @@
 | --- | --- | --- | --- |
 | **轻度档** | `light` | 轻度内存压力、全屏高负载兜底 | 深度模式下先合并物理内存页，再受保护工作集裁剪并清理低优先级备用列表（零刷盘） |
 | **均衡档** | `balanced` | 日常手动优化与中高压力自动优化（默认） | 先合并物理内存页并执行受保护工作集裁剪；刷新系统文件缓存、注册表缓存与低优先级备用列表；**手动触发**且系统盘余量充足时额外刷新修改页列表，**后台自动触发跳过刷脏页** |
-| **强力档** | `aggressive` | 重度内存压力 / 高提交压力或手动强力释放 | 先合并物理内存页，**手动触发且已提权**时使用内核级全局工作集清空，清理全部备用列表；第一轮后按内核残余 Modified/Standby 页量**条件化执行第二轮收敛**，刷脏页受系统盘余量保护 |
+| **强力档** | `aggressive` | 重度物理内存压力或手动强力释放 | 先合并物理内存页，**手动触发且已提权**时使用内核级全局工作集清空，清理全部备用列表；第一轮后按内核残余 Modified/Standby 页量**条件化执行第二轮收敛**，刷脏页受系统盘余量保护 |
 
 ---
 
@@ -79,8 +79,15 @@
   "balanced_floor_avail_mb": 1536,
   "aggressive_load_pct": 92,
   "aggressive_max_avail_mb": 1024,
-  "commit_balanced_pct": 82,
-  "commit_aggressive_pct": 90,
+  "commit_warn_pct": 82,
+  "commit_critical_pct": 90,
+  "commit_alert_cooldown_sec": 1800,
+  "leak_watch_enabled": true,
+  "leak_sample_interval_sec": 60,
+  "leak_window_min": 30,
+  "leak_min_growth_mb": 1024,
+  "leak_min_private_mb": 512,
+  "leak_alert_cooldown_sec": 3600,
   "min_disk_free_mb": 2048,
   "min_disk_free_pct": 5,
   "cooldown_sec": 300,
@@ -93,6 +100,7 @@
   "rebound_pct": 80,
   "harmful_refault_pct": 50,
   "history_max_entries": 2000,
+  "idle_trim_min_sec": 600,
   "min_working_set_mb": 16,
   "trim_workers": 8,
   "respect_fullscreen": true,
@@ -102,15 +110,16 @@
 
 ### 关键配置项说明
 
-- **SmartGuard 触发阈值**：每 `sample_interval_sec`（默认 5 秒）采样一次，需连续 `sustain_samples`（默认 3 次）满足压力条件才触发：
+- **SmartGuard 触发阈值**：每 `sample_interval_sec`（默认 5 秒）采样一次，需连续 `sustain_samples`（默认 3 次）满足物理内存压力条件才触发：
   - 轻度档：占用率 $\ge 75\%$ 且可用内存 $< 4096\text{ MB}$
-  - 均衡档：占用率 $\ge 85\%$ 且可用内存 $< 2048\text{ MB}$，或可用内存低于兜底线 $1536\text{ MB}$，或提交内存占比 $\ge 82\%$ 且可用内存 $< 2048\text{ MB}$
-  - 强力档：占用率 $\ge 92\%$ 且可用内存 $< 1024\text{ MB}$，或提交内存占比 $\ge 90\%$（防止即将 OOM）
+  - 均衡档：占用率 $\ge 85\%$ 且可用内存 $< 2048\text{ MB}$，或可用内存低于兜底线 $1536\text{ MB}$
+  - 强力档：占用率 $\ge 92\%$ 且可用内存 $< 1024\text{ MB}$
+- **提交压力告警与泄漏观察**：提交内存占比持续达到 `commit_warn_pct`（默认 82%）或 `commit_critical_pct`（默认 90%）时不再触发清理档位，而是弹出托盘气泡并列出私有提交量最高的 3 个进程（旧键 `commit_balanced_pct` / `commit_aggressive_pct` 会自动迁移）。`LeakWatch`（`leak_watch_enabled`）每 `leak_sample_interval_sec`（默认 60 秒）监测 `leak_window_min`（默认 30 分钟）内持续单调增长的非核心进程，疑似泄漏时弹出气泡告警。
 - **磁盘保护（`min_disk_free_mb` / `min_disk_free_pct`）**：执行 `FlushModifiedList` 前检查系统盘剩余空间，低于 `2048 MB` 或 `5%` 时自动跳过刷脏页，避免 SSD 写满时加剧写放大或卡顿；两项均设为 `0` 可关闭保护。
-- **ThrashingGuard 防抖动**：常规冷却 `cooldown_sec`（300 秒），强力档冷却 `aggressive_cooldown_sec`（600 秒）；若连续出现低收益（释放不足 `low_yield_min_freed_mb` 且占用降幅不足 `low_yield_min_drop_pct`），冷却时间将指数退避至最高 `max_backoff_sec`（1800 秒），直到内存占用回落到 `reset_load_pct`（70%）以下且提交压力回落。
+- **ThrashingGuard 防抖动**：常规冷却 `cooldown_sec`（300 秒），强力档冷却 `aggressive_cooldown_sec`（600 秒）；若连续出现低收益（释放不足 `low_yield_min_freed_mb` 且占用降幅不足 `low_yield_min_drop_pct`），冷却时间将指数退避至最高 `max_backoff_sec`（1800 秒），直到物理内存占用回落到 `reset_load_pct`（70%）以下。
 - **效果评估与优化历史**：托盘模式下每次优化完成后等待 `rebound_window_sec`（默认 60 秒）复测，根据回弹率（`rebound_pct`，默认 80%）与额外硬缺页读回量（`harmful_refault_pct`，默认 50%）给出有效 / 回弹 / 有害结论并回馈退避与自动档位上限；历史记录保存在配置目录旁的 `history.jsonl`（上限 `history_max_entries`，默认 2000），托盘右键菜单顶部展示当日汇总。
 - **全屏避让 (`respect_fullscreen`)**：开启时，结合 `SHQueryUserNotificationState` 与无边框全屏窗口检测，在全屏游戏、播放器或演示状态下抑制常规自动优化；仅当达到强力档紧急阈值时降级为轻度档执行，兼顾流畅度。
-- **进程保护与裁剪参数**：`min_working_set_mb` 跳过工作集小于 16 MB 的小进程；`trim_workers` 控制并发裁剪协程数；可在 `protected_processes` 中追加需要保护的进程名（如 `["obs64.exe", "javaw.exe"]`）。
+- **进程保护与裁剪参数**：`min_working_set_mb` 跳过工作集小于 16 MB 的小进程；`idle_trim_min_sec`（默认 600 秒，`0` 关闭）让后台自动优化仅裁剪足够闲置的进程；`trim_workers` 控制并发裁剪协程数；可在 `protected_processes` 中追加需要保护的进程名（如 `["obs64.exe", "javaw.exe"]`）。
 
 ---
 

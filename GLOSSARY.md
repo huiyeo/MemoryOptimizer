@@ -79,3 +79,15 @@ UI 徽标，条件为 `KernelOutcome == KernelCleaned`。部分成功仍显示�
 ## 优化历史
 
 保存在配置目录旁 `history.jsonl` 中的滚动记录，保存每次优化的结果与`效果评估`摘要，供托盘菜单展示当日统计与阈值调优参考。
+
+## 闲置裁剪（ActivityTracker）
+
+通过 `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` 追踪各进程最近一次位于前台的时间，并在后台自动优化时跳过距上次前台不足 `idle_trim_min_sec` 秒的进程；从未到过前台的进程视为闲置。
+
+## 提交压力告警（CommitAlert）
+
+当提交内存占比持续达到 `commit_warn_pct` 或 `commit_critical_pct` 时弹出的托盘气泡告警，列出私有提交量最高的 3 个进程；不触发`清理档位`执行。
+
+## 泄漏观察（LeakWatch）
+
+周期性跟踪非核心进程私有提交量（`PagefileUsage`）的历史趋势，当覆盖时长、增长量、当前总量与单调性同时满足阈值时弹出疑似内存泄漏气泡的监测机制。

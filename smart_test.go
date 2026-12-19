@@ -65,31 +65,18 @@ func TestSmartGuardDesiredTierBoundaries(t *testing.T) {
 		t.Fatalf("fullscreen emergency got (%s, %v), want (light, true)", tier, ok)
 	}
 
-	// Commit Charge emergency (>= 90%) triggers TierAggressive even when physical LoadPct is below 92%.
+	// High Commit Charge must NOT trigger cleanup tiers (decoupled to EvaluateCommit alerts).
 	if tier, ok := guard.DesiredTier(MemorySnapshot{
 		TotalBytes:       16 * testGB,
-		AvailBytes:       3 * testGB,
-		LoadPct:          81,
+		AvailBytes:       8 * testGB,
+		LoadPct:          50,
 		CommitTotalBytes: 19 * testGB,
 		CommitLimitBytes: 20 * testGB,
 		CommitPct:        95,
-	}, false); !ok || tier != TierAggressive {
-		t.Fatalf("commit emergency got (%s, %v), want (aggressive, true)", tier, ok)
+	}, false); ok {
+		t.Fatalf("high commit pressure with healthy RAM must not trigger cleanup tier, got %s", tier)
 	}
-
-	// Fullscreen downgrades Commit Charge emergency to TierLight.
-	if tier, ok := guard.DesiredTier(MemorySnapshot{
-		TotalBytes:       16 * testGB,
-		AvailBytes:       3 * testGB,
-		LoadPct:          81,
-		CommitTotalBytes: 19 * testGB,
-		CommitLimitBytes: 20 * testGB,
-		CommitPct:        95,
-	}, true); !ok || tier != TierLight {
-		t.Fatalf("fullscreen commit emergency got (%s, %v), want (light, true)", tier, ok)
-	}
-
-	// Commit Charge balanced (>= 82% with avail < BalancedMaxAvailMB) triggers TierBalanced even when LoadPct < 85%.
+	// Moderate commit pressure must not escalate a physical TierLight snapshot to TierBalanced.
 	if tier, ok := guard.DesiredTier(MemorySnapshot{
 		TotalBytes:       16 * testGB,
 		AvailBytes:       1900 * testMB,
@@ -97,8 +84,67 @@ func TestSmartGuardDesiredTierBoundaries(t *testing.T) {
 		CommitTotalBytes: 17 * testGB,
 		CommitLimitBytes: 20 * testGB,
 		CommitPct:        85,
-	}, false); !ok || tier != TierBalanced {
-		t.Fatalf("commit balanced got (%s, %v), want (balanced, true)", tier, ok)
+	}, false); !ok || tier != TierLight {
+		t.Fatalf("moderate commit pressure must not escalate TierLight, got (%s, %v)", tier, ok)
+	}
+}
+
+func TestSmartGuardEvaluateCommitSustainCooldownAndEscalation(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.SustainSamples = 2
+	cfg.CommitWarnPct = 82
+	cfg.CommitCriticalPct = 90
+	cfg.CommitAlertCooldownSec = 1800
+	guard := NewSmartGuard(cfg)
+
+	t0 := time.Date(2026, 12, 19, 14, 0, 0, 0, time.UTC)
+	warnSnap := MemorySnapshot{CommitTotalBytes: 17 * testGB, CommitLimitBytes: 20 * testGB, CommitPct: 85}
+	critSnap := MemorySnapshot{CommitTotalBytes: 19 * testGB, CommitLimitBytes: 20 * testGB, CommitPct: 95}
+	okSnap := MemorySnapshot{CommitTotalBytes: 10 * testGB, CommitLimitBytes: 20 * testGB, CommitPct: 50}
+
+	// Zero CommitLimitBytes never alerts.
+	if lvl, ok := guard.EvaluateCommit(t0, MemorySnapshot{CommitPct: 99}); ok || lvl != CommitOK {
+		t.Fatalf("zero commit limit got (%d, %v), want (OK, false)", lvl, ok)
+	}
+
+	// Sustain requirement: first warn sample does not fire, second fires.
+	if lvl, ok := guard.EvaluateCommit(t0, warnSnap); ok || lvl != CommitWarn {
+		t.Fatalf("warn sample 1 got (%d, %v), want (Warn, false)", lvl, ok)
+	}
+	if lvl, ok := guard.EvaluateCommit(t0.Add(5*time.Second), warnSnap); !ok || lvl != CommitWarn {
+		t.Fatalf("warn sample 2 got (%d, %v), want (Warn, true)", lvl, ok)
+	}
+
+	// Repeated warn inside cooldown is suppressed.
+	_, _ = guard.EvaluateCommit(t0.Add(10*time.Second), warnSnap)
+	if _, ok := guard.EvaluateCommit(t0.Add(15*time.Second), warnSnap); ok {
+		t.Fatalf("warn inside cooldown must be suppressed")
+	}
+
+	// Escalation from Warn to Critical bypasses cooldown.
+	if _, ok := guard.EvaluateCommit(t0.Add(20*time.Second), critSnap); ok {
+		t.Fatalf("critical sample 1 must wait for sustain")
+	}
+	if lvl, ok := guard.EvaluateCommit(t0.Add(25*time.Second), critSnap); !ok || lvl != CommitCritical {
+		t.Fatalf("warn->critical escalation got (%d, %v), want (Critical, true)", lvl, ok)
+	}
+
+	// Critical inside cooldown is suppressed.
+	_, _ = guard.EvaluateCommit(t0.Add(30*time.Second), critSnap)
+	if _, ok := guard.EvaluateCommit(t0.Add(35*time.Second), critSnap); ok {
+		t.Fatalf("repeated critical inside cooldown must be suppressed")
+	}
+
+	// After cooldown expires, critical alerts again.
+	tLater := t0.Add(31 * time.Minute)
+	_, _ = guard.EvaluateCommit(tLater, critSnap)
+	if lvl, ok := guard.EvaluateCommit(tLater.Add(5*time.Second), critSnap); !ok || lvl != CommitCritical {
+		t.Fatalf("post-cooldown critical got (%d, %v), want (Critical, true)", lvl, ok)
+	}
+
+	// Healthy sample resets sustain and last level.
+	if lvl, ok := guard.EvaluateCommit(tLater.Add(10*time.Second), okSnap); ok || lvl != CommitOK {
+		t.Fatalf("healthy commit got (%d, %v), want (OK, false)", lvl, ok)
 	}
 }
 

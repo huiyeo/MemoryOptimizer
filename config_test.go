@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -48,7 +49,7 @@ func TestConfigPartialLoadAndNormalize(t *testing.T) {
 	if cfg.LightLoadPct != 75 || cfg.RespectFullscreen != true {
 		t.Fatalf("omitted defaults were lost: %+v", cfg)
 	}
-	if cfg.CommitBalancedPct != 82 || cfg.CommitAggressivePct != 90 || cfg.MinDiskFreeMB != 2048 || cfg.MinDiskFreePct != 5 {
+	if cfg.CommitWarnPct != 82 || cfg.CommitCriticalPct != 90 || cfg.MinDiskFreeMB != 2048 || cfg.MinDiskFreePct != 5 {
 		t.Fatalf("omitted commit/disk defaults were lost: %+v", cfg)
 	}
 	if len(cfg.ProtectedProcesses) != 2 || cfg.ProtectedProcesses[0] != "obs64.exe" {
@@ -62,8 +63,8 @@ func TestConfigAllowsExplicitZeroDiskGuard(t *testing.T) {
 	content := `{
   "min_disk_free_mb": 0,
   "min_disk_free_pct": 0,
-  "commit_balanced_pct": 88,
-  "commit_aggressive_pct": 80
+  "commit_warn_pct": 88,
+  "commit_critical_pct": 80
 }`
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
@@ -76,8 +77,55 @@ func TestConfigAllowsExplicitZeroDiskGuard(t *testing.T) {
 	if cfg.MinDiskFreeMB != 0 || cfg.MinDiskFreePct != 0 {
 		t.Fatalf("explicit zero disk guard should be preserved, got MB=%d pct=%d", cfg.MinDiskFreeMB, cfg.MinDiskFreePct)
 	}
-	if cfg.CommitAggressivePct != cfg.CommitBalancedPct {
-		t.Fatalf("CommitAggressivePct (%d) must not be below CommitBalancedPct (%d)", cfg.CommitAggressivePct, cfg.CommitBalancedPct)
+	if cfg.CommitCriticalPct != cfg.CommitWarnPct {
+		t.Fatalf("CommitCriticalPct (%d) must not be below CommitWarnPct (%d)", cfg.CommitCriticalPct, cfg.CommitWarnPct)
+	}
+}
+
+func TestConfigMigratesLegacyCommitKeysWithoutSavingThem(t *testing.T) {
+	dir := t.TempDir()
+
+	// Legacy keys only -> migrate values.
+	pLegacy := filepath.Join(dir, "legacy.json")
+	if err := os.WriteFile(pLegacy, []byte(`{"commit_balanced_pct": 77, "commit_aggressive_pct": 89}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfgLegacy, err := LoadConfig(pLegacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfgLegacy.CommitWarnPct != 77 || cfgLegacy.CommitCriticalPct != 89 {
+		t.Fatalf("legacy migration got warn=%d crit=%d, want 77/89", cfgLegacy.CommitWarnPct, cfgLegacy.CommitCriticalPct)
+	}
+
+	// Both legacy and new keys -> new keys win.
+	pBoth := filepath.Join(dir, "both.json")
+	if err := os.WriteFile(pBoth, []byte(`{"commit_balanced_pct": 70, "commit_warn_pct": 84, "commit_aggressive_pct": 85, "commit_critical_pct": 93}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfgBoth, err := LoadConfig(pBoth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfgBoth.CommitWarnPct != 84 || cfgBoth.CommitCriticalPct != 93 {
+		t.Fatalf("new keys must win, got warn=%d crit=%d", cfgBoth.CommitWarnPct, cfgBoth.CommitCriticalPct)
+	}
+
+	// SaveConfig writes only new keys.
+	pOut := filepath.Join(dir, "out.json")
+	if err := SaveConfig(pOut, cfgLegacy); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(pOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	if strings.Contains(text, "commit_balanced_pct") || strings.Contains(text, "commit_aggressive_pct") {
+		t.Fatalf("saved config must not emit legacy commit keys: %s", text)
+	}
+	if !strings.Contains(text, "commit_warn_pct") || !strings.Contains(text, "commit_critical_pct") {
+		t.Fatalf("saved config missing new commit keys: %s", text)
 	}
 }
 

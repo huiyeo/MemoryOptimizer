@@ -8,69 +8,83 @@ import (
 
 // Config holds SmartGuard, ThrashingGuard, and ProcessGuardList settings persisted as JSON.
 type Config struct {
-	SmartEnabled          bool     `json:"smart_enabled"`
-	SampleIntervalSec     int      `json:"sample_interval_sec"`
-	SustainSamples        int      `json:"sustain_samples"`
-	LightLoadPct          uint32   `json:"light_load_pct"`
-	LightMaxAvailMB       uint64   `json:"light_max_avail_mb"`
-	BalancedLoadPct       uint32   `json:"balanced_load_pct"`
-	BalancedMaxAvailMB    uint64   `json:"balanced_max_avail_mb"`
-	BalancedFloorAvailMB  uint64   `json:"balanced_floor_avail_mb"`
-	AggressiveLoadPct     uint32   `json:"aggressive_load_pct"`
-	AggressiveMaxAvailMB  uint64   `json:"aggressive_max_avail_mb"`
-	CommitBalancedPct     uint32   `json:"commit_balanced_pct"`
-	CommitAggressivePct   uint32   `json:"commit_aggressive_pct"`
-	MinDiskFreeMB         uint64   `json:"min_disk_free_mb"`
-	MinDiskFreePct        uint32   `json:"min_disk_free_pct"`
-	CooldownSec           int      `json:"cooldown_sec"`
-	AggressiveCooldownSec int      `json:"aggressive_cooldown_sec"`
-	MaxBackoffSec         int      `json:"max_backoff_sec"`
-	LowYieldMinFreedMB    uint64   `json:"low_yield_min_freed_mb"`
-	LowYieldMinDropPct    uint32   `json:"low_yield_min_drop_pct"`
-	ResetLoadPct          uint32   `json:"reset_load_pct"`
-	ReboundWindowSec      int      `json:"rebound_window_sec"`
-	ReboundPct            uint32   `json:"rebound_pct"`
-	HarmfulRefaultPct     uint32   `json:"harmful_refault_pct"`
-	HistoryMaxEntries     int      `json:"history_max_entries"`
-	IdleTrimMinSec        int      `json:"idle_trim_min_sec"`
-	MinWorkingSetMB       uint64   `json:"min_working_set_mb"`
-	TrimWorkers           int      `json:"trim_workers"`
-	RespectFullscreen     bool     `json:"respect_fullscreen"`
-	ProtectedProcesses    []string `json:"protected_processes"`
+	SmartEnabled           bool     `json:"smart_enabled"`
+	SampleIntervalSec      int      `json:"sample_interval_sec"`
+	SustainSamples         int      `json:"sustain_samples"`
+	LightLoadPct           uint32   `json:"light_load_pct"`
+	LightMaxAvailMB        uint64   `json:"light_max_avail_mb"`
+	BalancedLoadPct        uint32   `json:"balanced_load_pct"`
+	BalancedMaxAvailMB     uint64   `json:"balanced_max_avail_mb"`
+	BalancedFloorAvailMB   uint64   `json:"balanced_floor_avail_mb"`
+	AggressiveLoadPct      uint32   `json:"aggressive_load_pct"`
+	AggressiveMaxAvailMB   uint64   `json:"aggressive_max_avail_mb"`
+	CommitWarnPct          uint32   `json:"commit_warn_pct"`
+	CommitCriticalPct      uint32   `json:"commit_critical_pct"`
+	CommitAlertCooldownSec int      `json:"commit_alert_cooldown_sec"`
+	LeakWatchEnabled       bool     `json:"leak_watch_enabled"`
+	LeakSampleIntervalSec  int      `json:"leak_sample_interval_sec"`
+	LeakWindowMin          int      `json:"leak_window_min"`
+	LeakMinGrowthMB        uint64   `json:"leak_min_growth_mb"`
+	LeakMinPrivateMB       uint64   `json:"leak_min_private_mb"`
+	LeakAlertCooldownSec   int      `json:"leak_alert_cooldown_sec"`
+	MinDiskFreeMB          uint64   `json:"min_disk_free_mb"`
+	MinDiskFreePct         uint32   `json:"min_disk_free_pct"`
+	CooldownSec            int      `json:"cooldown_sec"`
+	AggressiveCooldownSec  int      `json:"aggressive_cooldown_sec"`
+	MaxBackoffSec          int      `json:"max_backoff_sec"`
+	LowYieldMinFreedMB     uint64   `json:"low_yield_min_freed_mb"`
+	LowYieldMinDropPct     uint32   `json:"low_yield_min_drop_pct"`
+	ResetLoadPct           uint32   `json:"reset_load_pct"`
+	ReboundWindowSec       int      `json:"rebound_window_sec"`
+	ReboundPct             uint32   `json:"rebound_pct"`
+	HarmfulRefaultPct      uint32   `json:"harmful_refault_pct"`
+	HistoryMaxEntries      int      `json:"history_max_entries"`
+	IdleTrimMinSec         int      `json:"idle_trim_min_sec"`
+	MinWorkingSetMB        uint64   `json:"min_working_set_mb"`
+	TrimWorkers            int      `json:"trim_workers"`
+	RespectFullscreen      bool     `json:"respect_fullscreen"`
+	ProtectedProcesses     []string `json:"protected_processes"`
 }
 
 // DefaultConfig returns the recommended defaults for SmartGuard and safety limits.
 func DefaultConfig() Config {
 	return Config{
-		SmartEnabled:          true,
-		SampleIntervalSec:     5,
-		SustainSamples:        3,
-		LightLoadPct:          75,
-		LightMaxAvailMB:       4096,
-		BalancedLoadPct:       85,
-		BalancedMaxAvailMB:    2048,
-		BalancedFloorAvailMB:  1536,
-		AggressiveLoadPct:     92,
-		AggressiveMaxAvailMB:  1024,
-		CommitBalancedPct:     82,
-		CommitAggressivePct:   90,
-		MinDiskFreeMB:         2048,
-		MinDiskFreePct:        5,
-		CooldownSec:           300,
-		AggressiveCooldownSec: 600,
-		MaxBackoffSec:         1800,
-		LowYieldMinFreedMB:    64,
-		LowYieldMinDropPct:    2,
-		ResetLoadPct:          70,
-		ReboundWindowSec:      60,
-		ReboundPct:            80,
-		HarmfulRefaultPct:     50,
-		HistoryMaxEntries:     2000,
-		IdleTrimMinSec:        600,
-		MinWorkingSetMB:       16,
-		TrimWorkers:           8,
-		RespectFullscreen:     true,
-		ProtectedProcesses:    []string{},
+		SmartEnabled:           true,
+		SampleIntervalSec:      5,
+		SustainSamples:         3,
+		LightLoadPct:           75,
+		LightMaxAvailMB:        4096,
+		BalancedLoadPct:        85,
+		BalancedMaxAvailMB:     2048,
+		BalancedFloorAvailMB:   1536,
+		AggressiveLoadPct:      92,
+		AggressiveMaxAvailMB:   1024,
+		CommitWarnPct:          82,
+		CommitCriticalPct:      90,
+		CommitAlertCooldownSec: 1800,
+		LeakWatchEnabled:       true,
+		LeakSampleIntervalSec:  60,
+		LeakWindowMin:          30,
+		LeakMinGrowthMB:        1024,
+		LeakMinPrivateMB:       512,
+		LeakAlertCooldownSec:   3600,
+		MinDiskFreeMB:          2048,
+		MinDiskFreePct:         5,
+		CooldownSec:            300,
+		AggressiveCooldownSec:  600,
+		MaxBackoffSec:          1800,
+		LowYieldMinFreedMB:     64,
+		LowYieldMinDropPct:     2,
+		ResetLoadPct:           70,
+		ReboundWindowSec:       60,
+		ReboundPct:             80,
+		HarmfulRefaultPct:      50,
+		HistoryMaxEntries:      2000,
+		IdleTrimMinSec:         600,
+		MinWorkingSetMB:        16,
+		TrimWorkers:            8,
+		RespectFullscreen:      true,
+		ProtectedProcesses:     []string{},
 	}
 }
 
@@ -104,14 +118,32 @@ func (c Config) Normalize() Config {
 	if c.AggressiveMaxAvailMB == 0 {
 		c.AggressiveMaxAvailMB = def.AggressiveMaxAvailMB
 	}
-	if c.CommitBalancedPct == 0 || c.CommitBalancedPct > 100 {
-		c.CommitBalancedPct = def.CommitBalancedPct
+	if c.CommitWarnPct == 0 || c.CommitWarnPct > 100 {
+		c.CommitWarnPct = def.CommitWarnPct
 	}
-	if c.CommitAggressivePct == 0 || c.CommitAggressivePct > 100 {
-		c.CommitAggressivePct = def.CommitAggressivePct
+	if c.CommitCriticalPct == 0 || c.CommitCriticalPct > 100 {
+		c.CommitCriticalPct = def.CommitCriticalPct
 	}
-	if c.CommitAggressivePct < c.CommitBalancedPct {
-		c.CommitAggressivePct = c.CommitBalancedPct
+	if c.CommitCriticalPct < c.CommitWarnPct {
+		c.CommitCriticalPct = c.CommitWarnPct
+	}
+	if c.CommitAlertCooldownSec < 60 {
+		c.CommitAlertCooldownSec = def.CommitAlertCooldownSec
+	}
+	if c.LeakSampleIntervalSec < 10 {
+		c.LeakSampleIntervalSec = def.LeakSampleIntervalSec
+	}
+	if c.LeakWindowMin < 5 {
+		c.LeakWindowMin = def.LeakWindowMin
+	}
+	if c.LeakMinGrowthMB == 0 {
+		c.LeakMinGrowthMB = def.LeakMinGrowthMB
+	}
+	if c.LeakMinPrivateMB == 0 {
+		c.LeakMinPrivateMB = def.LeakMinPrivateMB
+	}
+	if c.LeakAlertCooldownSec < 300 {
+		c.LeakAlertCooldownSec = def.LeakAlertCooldownSec
 	}
 	if c.MinDiskFreePct > 50 {
 		c.MinDiskFreePct = def.MinDiskFreePct
@@ -201,7 +233,28 @@ func LoadConfig(path string) (Config, error) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return DefaultConfig(), err
 	}
+	migrateLegacyCommitKeys(data, &cfg)
 	return cfg.Normalize(), nil
+}
+
+func migrateLegacyCommitKeys(data []byte, cfg *Config) {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return
+	}
+	var legacy struct {
+		CommitBalancedPct   *uint32 `json:"commit_balanced_pct"`
+		CommitAggressivePct *uint32 `json:"commit_aggressive_pct"`
+	}
+	if err := json.Unmarshal(data, &legacy); err != nil {
+		return
+	}
+	if _, hasNew := raw["commit_warn_pct"]; !hasNew && legacy.CommitBalancedPct != nil {
+		cfg.CommitWarnPct = *legacy.CommitBalancedPct
+	}
+	if _, hasNew := raw["commit_critical_pct"]; !hasNew && legacy.CommitAggressivePct != nil {
+		cfg.CommitCriticalPct = *legacy.CommitAggressivePct
+	}
 }
 
 // writeFileAtomic writes data via a temporary sibling file and renames it into place.

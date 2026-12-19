@@ -1,6 +1,18 @@
 package main
 
-import "fmt"
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"strings"
+)
+
+const (
+	// Windows NOTIFYICONDATAW limits (excluding trailing NUL).
+	balloonTitleMaxRunes = 63
+	balloonBodyMaxRunes  = 255
+	commitAlertTopProcs  = 3
+)
 
 func formatBytes(b uint64) string {
 	const (
@@ -70,4 +82,64 @@ func formatHistorySummary(s HistorySummary) string {
 		return "今日尚未优化"
 	}
 	return fmt.Sprintf("今日 %d 次 · 净释放 %s · 有效 %d/%d", s.Runs, formatFreed(s.Retained), s.Useful, s.Runs)
+}
+
+func topCommitProcesses(procs []ProcessInfo, limit int) []ProcessInfo {
+	if limit <= 0 {
+		return nil
+	}
+	candidates := make([]ProcessInfo, 0, len(procs))
+	for _, p := range procs {
+		if p.PrivateBytes > 0 {
+			candidates = append(candidates, p)
+		}
+	}
+	slices.SortFunc(candidates, func(a, b ProcessInfo) int {
+		return cmp.Compare(b.PrivateBytes, a.PrivateBytes)
+	})
+	if len(candidates) > limit {
+		candidates = candidates[:limit]
+	}
+	return candidates
+}
+
+func formatCommitAlert(level CommitLevel, snap MemorySnapshot, top []ProcessInfo) (title, body string) {
+	prefix := "提交内存"
+	if level == CommitCritical {
+		prefix = "提交内存严重偏高"
+	}
+	title = truncateRunes(fmt.Sprintf("%s %d%%", prefix, snap.CommitPct), balloonTitleMaxRunes)
+
+	parts := []string{fmt.Sprintf("%s / %s", formatBytes(snap.CommitTotalBytes), formatBytes(snap.CommitLimitBytes))}
+	if len(top) > 0 {
+		items := make([]string, 0, len(top))
+		for _, p := range top {
+			name := p.Name
+			if name == "" {
+				name = fmt.Sprintf("PID %d", p.PID)
+			}
+			items = append(items, fmt.Sprintf("%s %s", name, formatBytes(p.PrivateBytes)))
+		}
+		parts = append(parts, "占用最多："+strings.Join(items, "、"))
+	}
+	parts = append(parts, "建议关闭不用的程序")
+	body = truncateRunes(strings.Join(parts, " · "), balloonBodyMaxRunes)
+	return title, body
+}
+
+func formatLeakAlert(s LeakSuspect) (title, body string) {
+	name := s.Name
+	if name == "" {
+		name = fmt.Sprintf("PID %d", s.PID)
+	}
+	title = truncateRunes("疑似内存泄漏："+name, balloonTitleMaxRunes)
+	mins := int(s.Window.Minutes())
+	if mins < 1 {
+		mins = 1
+	}
+	body = truncateRunes(
+		fmt.Sprintf("%d 分钟内私有内存增长 %s，当前 %s", mins, formatBytes(s.GrowthBytes), formatBytes(s.PrivateBytes)),
+		balloonBodyMaxRunes,
+	)
+	return title, body
 }
