@@ -221,3 +221,17 @@ func TestConfigThresholdModeNormalize(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigTrendNormalize(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "trend.json")
+	if err := os.WriteFile(p, []byte(`{"trend_window_samples": 1, "trend_horizon_sec": 999}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.TrendWindowSamples != 6 || cfg.TrendHorizonSec != 300 {
+		t.Fatalf("trend normalize got window=%d horizon=%d, want 6/300", cfg.TrendWindowSamples, cfg.TrendHorizonSec)
+	}
+}

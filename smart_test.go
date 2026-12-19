@@ -411,3 +411,78 @@ func TestSmartGuardScaledThresholds(t *testing.T) {
 		t.Fatalf("256GB clamped lightMaxAvailMB = %d, want 10240 (2.5x)", thHuge.lightMaxAvailMB)
 	}
 }
+
+func TestLinearSlope(t *testing.T) {
+	t0 := time.Date(2026, 12, 19, 15, 0, 0, 0, time.UTC)
+
+	if _, ok := linearSlope([]availSample{{at: t0, availBytes: 100}}); ok {
+		t.Fatalf("single sample must return ok=false")
+	}
+	// Constant timestamp -> zero variance -> ok=false.
+	if _, ok := linearSlope([]availSample{{at: t0, availBytes: 100}, {at: t0, availBytes: 50}}); ok {
+		t.Fatalf("zero time span must return ok=false")
+	}
+	// Steady drop of 10 MB/s.
+	drop := []availSample{
+		{at: t0, availBytes: 5000 * testMB},
+		{at: t0.Add(5 * time.Second), availBytes: 4950 * testMB},
+		{at: t0.Add(10 * time.Second), availBytes: 4900 * testMB},
+	}
+	s, ok := linearSlope(drop)
+	if !ok || s != float64(-10*testMB) {
+		t.Fatalf("drop slope = (%v, %v), want (%v, true)", s, ok, float64(-10*testMB))
+	}
+	// Flat -> slope == 0.
+	flat := []availSample{
+		{at: t0, availBytes: 4000 * testMB},
+		{at: t0.Add(5 * time.Second), availBytes: 4000 * testMB},
+	}
+	sFlat, ok := linearSlope(flat)
+	if !ok || sFlat != 0 {
+		t.Fatalf("flat slope = (%v, %v), want (0, true)", sFlat, ok)
+	}
+}
+
+func TestSmartGuardTrendPredictionTriggersEarlier(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.SustainSamples = 2
+	cfg.TrendWindowSamples = 4
+	cfg.TrendHorizonSec = 30
+	guard := NewSmartGuard(cfg)
+
+	t0 := time.Date(2026, 12, 19, 15, 0, 0, 0, time.UTC)
+	// Avail drops 150 MB every 5s (30 MB/s). At 5000 -> 4850 -> 4700 -> 4550 MB,
+	// physical load is still below 75% (< 4096 MB), yet +30s predicts 3650 MB (~77% load -> TierLight).
+	avails := []uint64{5000, 4850, 4700, 4550, 4400}
+	triggeredAt := -1
+	for i, mb := range avails {
+		avail := mb * testMB
+		total := uint64(16 * testGB)
+		snap := MemorySnapshot{
+			TotalBytes: total,
+			AvailBytes: avail,
+			UsedBytes:  total - avail,
+			LoadPct:    computePercent(total-avail, total),
+		}
+		tier, ok := guard.Evaluate(t0.Add(time.Duration(i*5)*time.Second), snap, false)
+		if ok {
+			if tier != TierLight {
+				t.Fatalf("trend trigger tier = %s, want light", tier)
+			}
+			triggeredAt = i
+			break
+		}
+	}
+	if triggeredAt != 4 {
+		t.Fatalf("expected trend prediction to trigger at sample 4 (before raw threshold), got %d", triggeredAt)
+	}
+
+	// Steady healthy RAM never triggers via trend prediction.
+	guardFlat := NewSmartGuard(cfg)
+	flatSnap := MemorySnapshot{TotalBytes: 16 * testGB, AvailBytes: 4500 * testMB, UsedBytes: 16*testGB - 4500*testMB, LoadPct: 72}
+	for i := 0; i < 8; i++ {
+		if _, ok := guardFlat.Evaluate(t0.Add(time.Duration(i*5)*time.Second), flatSnap, false); ok {
+			t.Fatalf("steady snapshot below threshold must not trigger at i=%d", i)
+		}
+	}
+}

@@ -17,6 +17,8 @@ type Config struct {
 	SmartEnabled           bool     `json:"smart_enabled"`
 	SampleIntervalSec      int      `json:"sample_interval_sec"`
 	SustainSamples         int      `json:"sustain_samples"`
+	TrendWindowSamples     int      `json:"trend_window_samples"`
+	TrendHorizonSec        int      `json:"trend_horizon_sec"`
 	ThresholdMode          string   `json:"threshold_mode"`
 	LightLoadPct           uint32   `json:"light_load_pct"`
 	LightMaxAvailMB        uint64   `json:"light_max_avail_mb"`
@@ -59,6 +61,8 @@ func DefaultConfig() Config {
 		SmartEnabled:           true,
 		SampleIntervalSec:      5,
 		SustainSamples:         3,
+		TrendWindowSamples:     6,
+		TrendHorizonSec:        30,
 		ThresholdMode:          thresholdModeAuto,
 		LightLoadPct:           75,
 		LightMaxAvailMB:        4096,
@@ -104,6 +108,16 @@ func (c Config) Normalize() Config {
 	}
 	if c.SustainSamples < 1 {
 		c.SustainSamples = def.SustainSamples
+	}
+	if c.TrendWindowSamples < 3 {
+		c.TrendWindowSamples = def.TrendWindowSamples
+	} else if c.TrendWindowSamples > 30 {
+		c.TrendWindowSamples = 30
+	}
+	if c.TrendHorizonSec < 5 {
+		c.TrendHorizonSec = def.TrendHorizonSec
+	} else if c.TrendHorizonSec > 300 {
+		c.TrendHorizonSec = 300
 	}
 	if strings.ToLower(strings.TrimSpace(c.ThresholdMode)) == thresholdModeFixed {
 		c.ThresholdMode = thresholdModeFixed

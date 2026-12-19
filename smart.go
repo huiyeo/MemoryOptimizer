@@ -60,6 +60,62 @@ const (
 	CommitCritical
 )
 
+type availSample struct {
+	at         time.Time
+	availBytes uint64
+}
+
+// linearSlope returns the least-squares slope in bytes/sec across samples.
+func linearSlope(samples []availSample) (float64, bool) {
+	if len(samples) < 2 {
+		return 0, false
+	}
+	t0 := samples[0].at
+	n := float64(len(samples))
+	var sumX, sumY float64
+	for _, s := range samples {
+		x := s.at.Sub(t0).Seconds()
+		y := float64(s.availBytes)
+		sumX += x
+		sumY += y
+	}
+	meanX := sumX / n
+	meanY := sumY / n
+	var num, den float64
+	for _, s := range samples {
+		dx := s.at.Sub(t0).Seconds() - meanX
+		dy := float64(s.availBytes) - meanY
+		num += dx * dy
+		den += dx * dx
+	}
+	if den <= 0 {
+		return 0, false
+	}
+	return num / den, true
+}
+
+func predictSnapshot(snap MemorySnapshot, samples []availSample, windowSamples, horizonSec int) (MemorySnapshot, bool) {
+	if snap.TotalBytes == 0 || windowSamples < 2 || len(samples) < windowSamples || horizonSec <= 0 {
+		return MemorySnapshot{}, false
+	}
+	slope, ok := linearSlope(samples)
+	if !ok || slope >= 0 {
+		return MemorySnapshot{}, false
+	}
+	predAvailF := float64(snap.AvailBytes) + slope*float64(horizonSec)
+	if predAvailF < 0 {
+		predAvailF = 0
+	}
+	pred := snap
+	pred.AvailBytes = uint64(predAvailF)
+	if pred.AvailBytes > pred.TotalBytes {
+		pred.AvailBytes = pred.TotalBytes
+	}
+	pred.UsedBytes = pred.TotalBytes - pred.AvailBytes
+	pred.LoadPct = computePercent(pred.UsedBytes, pred.TotalBytes)
+	return pred, true
+}
+
 // SmartGuard implements sustained pressure evaluation, commit alerting, and ThrashingGuard backoff.
 type SmartGuard struct {
 	cfg              Config
@@ -73,6 +129,7 @@ type SmartGuard struct {
 	commitSustain    int
 	commitAlertUntil time.Time
 	lastCommitLevel  CommitLevel
+	availHistory     []availSample
 }
 
 // NewSmartGuard constructs a SmartGuard using normalized configuration.
@@ -88,6 +145,11 @@ func (g *SmartGuard) UpdateConfig(cfg Config) {
 	g.cfg = cfg.Normalize()
 	if !g.cfg.SmartEnabled {
 		g.sustainCount = 0
+		g.availHistory = nil
+		return
+	}
+	if len(g.availHistory) > g.cfg.TrendWindowSamples {
+		g.availHistory = append([]availSample(nil), g.availHistory[len(g.availHistory)-g.cfg.TrendWindowSamples:]...)
 	}
 }
 
@@ -153,11 +215,27 @@ func (g *SmartGuard) EvaluateCommit(now time.Time, snap MemorySnapshot) (CommitL
 	return level, true
 }
 
+func (g *SmartGuard) recordAvailSample(now time.Time, availBytes uint64) {
+	if len(g.availHistory) > 0 && now.Before(g.availHistory[len(g.availHistory)-1].at) {
+		g.availHistory = nil
+	}
+	g.availHistory = append(g.availHistory, availSample{at: now, availBytes: availBytes})
+	if len(g.availHistory) > g.cfg.TrendWindowSamples {
+		drop := len(g.availHistory) - g.cfg.TrendWindowSamples
+		g.availHistory = append(g.availHistory[:0], g.availHistory[drop:]...)
+	}
+}
+
 // Evaluate checks whether SmartGuard should trigger an automatic optimization at now.
 func (g *SmartGuard) Evaluate(now time.Time, snap MemorySnapshot, fullscreen bool) (CleanupTier, bool) {
 	if !g.cfg.SmartEnabled {
 		g.sustainCount = 0
+		g.availHistory = nil
 		return TierLight, false
+	}
+
+	if snap.TotalBytes > 0 {
+		g.recordAvailSample(now, snap.AvailBytes)
 	}
 
 	if snap.TotalBytes > 0 && snap.LoadPct < g.cfg.ResetLoadPct {
@@ -171,6 +249,12 @@ func (g *SmartGuard) Evaluate(now time.Time, snap MemorySnapshot, fullscreen boo
 	}
 
 	tier, needed := g.DesiredTier(snap, fullscreen)
+	if pred, hasPred := predictSnapshot(snap, g.availHistory, g.cfg.TrendWindowSamples, g.cfg.TrendHorizonSec); hasPred {
+		if predTier, predNeeded := g.DesiredTier(pred, fullscreen); predNeeded && (!needed || predTier > tier) {
+			tier = predTier
+			needed = true
+		}
+	}
 	if !needed {
 		g.sustainCount = 0
 		return TierLight, false
