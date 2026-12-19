@@ -16,6 +16,7 @@ const (
 type Config struct {
 	SmartEnabled           bool     `json:"smart_enabled"`
 	SampleIntervalSec      int      `json:"sample_interval_sec"`
+	IdleSampleIntervalSec  int      `json:"idle_sample_interval_sec"`
 	SustainSamples         int      `json:"sustain_samples"`
 	TrendWindowSamples     int      `json:"trend_window_samples"`
 	TrendHorizonSec        int      `json:"trend_horizon_sec"`
@@ -60,6 +61,7 @@ func DefaultConfig() Config {
 	return Config{
 		SmartEnabled:           true,
 		SampleIntervalSec:      5,
+		IdleSampleIntervalSec:  30,
 		SustainSamples:         3,
 		TrendWindowSamples:     6,
 		TrendHorizonSec:        30,
@@ -105,6 +107,15 @@ func (c Config) Normalize() Config {
 	def := DefaultConfig()
 	if c.SampleIntervalSec < 1 {
 		c.SampleIntervalSec = def.SampleIntervalSec
+	}
+	if c.IdleSampleIntervalSec < c.SampleIntervalSec {
+		if def.IdleSampleIntervalSec >= c.SampleIntervalSec {
+			c.IdleSampleIntervalSec = def.IdleSampleIntervalSec
+		} else {
+			c.IdleSampleIntervalSec = c.SampleIntervalSec
+		}
+	} else if c.IdleSampleIntervalSec > 300 {
+		c.IdleSampleIntervalSec = 300
 	}
 	if c.SustainSamples < 1 {
 		c.SustainSamples = def.SustainSamples

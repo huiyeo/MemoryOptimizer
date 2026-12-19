@@ -34,6 +34,7 @@ const (
 	wmAppTriggerManual    = 0x8011
 	wmAppOptimizeFinished = 0x8012
 	wmAppAutoStartUpdated = 0x8013
+	wmAppLowMemory        = 0x8014
 	wmLButtonDblClk       = 0x0203
 
 	timerSmartID  = 10
@@ -120,6 +121,10 @@ type trayAppState struct {
 	leakWatch          *LeakWatch
 	lastLeakSample     time.Time
 	pendingLeakAlerts  []LeakSuspect
+	currentInterval    time.Duration
+	lowMemStopCh       chan struct{}
+	lowMemStopOnce     sync.Once
+	lowMemWg           sync.WaitGroup
 	fgHook             uintptr
 	fgHookCb           uintptr
 	history            []HistoryEntry
@@ -215,8 +220,7 @@ func (s *trayAppState) reloadConfigIfChanged() {
 		s.cfgModTime = info.ModTime()
 		s.guard.UpdateConfig(loaded)
 		if loaded.SampleIntervalSec != oldInterval && s.hwnd != 0 {
-			procKillTimer.Call(s.hwnd, timerSmartID)
-			procSetTimer.Call(s.hwnd, timerSmartID, uintptr(loaded.SampleIntervalSec*1000), 0)
+			s.setSampleInterval(time.Duration(loaded.SampleIntervalSec) * time.Second)
 		}
 	}
 }
@@ -494,6 +498,109 @@ func (s *trayAppState) handleMenuCommand(cmd uintptr, prevFg uint32) {
 	}
 }
 
+func (s *trayAppState) setSampleInterval(d time.Duration) {
+	if s.hwnd == 0 || d <= 0 || d == s.currentInterval {
+		return
+	}
+	s.currentInterval = d
+	procKillTimer.Call(s.hwnd, timerSmartID)
+	procSetTimer.Call(s.hwnd, timerSmartID, uintptr(d.Milliseconds()), 0)
+}
+
+func (s *trayAppState) runSampleTick(forceFast bool) {
+	s.reloadConfigIfChanged()
+	now := time.Now()
+	snap := getMemorySnapshot()
+	if paging := queryPagingCounters(); paging.Valid {
+		s.lastPaging = paging
+		s.lastPagingAt = now
+	}
+	s.updateTrayTooltip(snap)
+	if !s.queue.busy {
+		if tier, trigger := s.guard.Evaluate(now, snap, isFullscreenOrBusy()); trigger {
+			s.startOptimization(tier, TriggerAuto, false, 0)
+		}
+	}
+
+	commitLevel, commitTrigger := s.guard.EvaluateCommit(now, snap)
+	leakDue := s.cfg.LeakWatchEnabled && (s.lastLeakSample.IsZero() || now.Sub(s.lastLeakSample) >= time.Duration(s.cfg.LeakSampleIntervalSec)*time.Second)
+	var procs []ProcessInfo
+	if commitTrigger || leakDue {
+		procs = listProcesses()
+	}
+	balloonSent := false
+	if commitTrigger {
+		title, body := formatCommitAlert(commitLevel, snap, topCommitProcesses(procs, commitAlertTopProcs))
+		s.showBalloon(title, body)
+		balloonSent = true
+	}
+	if leakDue {
+		s.lastLeakSample = now
+		guardList := NewProcessGuardList(s.cfg.ProtectedProcesses)
+		suspects := s.leakWatch.Observe(now, procs, s.cfg, guardList, uint32(os.Getpid()))
+		if len(suspects) > 0 {
+			s.pendingLeakAlerts = append(s.pendingLeakAlerts, suspects...)
+		}
+	}
+	if !balloonSent && len(s.pendingLeakAlerts) > 0 {
+		next := s.pendingLeakAlerts[0]
+		s.pendingLeakAlerts = s.pendingLeakAlerts[1:]
+		title, body := formatLeakAlert(next)
+		s.showBalloon(title, body)
+	}
+
+	nextInterval := s.guard.NextSampleInterval(snap)
+	if forceFast {
+		nextInterval = time.Duration(s.cfg.SampleIntervalSec) * time.Second
+	}
+	s.setSampleInterval(nextInterval)
+}
+
+func (s *trayAppState) startLowMemoryWatcher() {
+	if procCreateMemoryResourceNotification.Find() != nil || procWaitForSingleObject.Find() != nil {
+		return
+	}
+	h, _, _ := procCreateMemoryResourceNotification.Call(lowMemoryResourceNotification)
+	if h == 0 || h == ^uintptr(0) {
+		return
+	}
+	s.lowMemStopCh = make(chan struct{})
+	hwnd := s.hwnd
+	rearm := time.Duration(s.cfg.SampleIntervalSec) * time.Second
+	stopCh := s.lowMemStopCh
+	s.lowMemWg.Add(1)
+	go func() {
+		defer s.lowMemWg.Done()
+		defer procCloseHandle.Call(h)
+		for {
+			select {
+			case <-stopCh:
+				return
+			default:
+			}
+			res, _, _ := procWaitForSingleObject.Call(h, lowMemoryPollTimeoutMs)
+			if res == waitObject0 {
+				procPostMessageW.Call(hwnd, wmAppLowMemory, 0, 0)
+				select {
+				case <-stopCh:
+					return
+				case <-time.After(rearm):
+				}
+			}
+		}
+	}()
+}
+
+func (s *trayAppState) stopLowMemoryWatcher() {
+	if s.lowMemStopCh == nil {
+		return
+	}
+	s.lowMemStopOnce.Do(func() {
+		close(s.lowMemStopCh)
+	})
+	s.lowMemWg.Wait()
+}
+
 func trayWndProc(hwnd uintptr, uMsg uint32, wParam, lParam uintptr) uintptr {
 	s := appTray
 	if s != nil && s.taskbarCreated != 0 && uMsg == s.taskbarCreated {
@@ -550,54 +657,19 @@ func trayWndProc(hwnd uintptr, uMsg uint32, wParam, lParam uintptr) uintptr {
 			showWarningBox(hwnd, "MemoryOptimizer", errMsg)
 		}
 		return 0
+	case wmAppLowMemory:
+		s.runSampleTick(true)
+		return 0
 	case wmTimer:
 		if wParam == timerSmartID {
-			s.reloadConfigIfChanged()
-			now := time.Now()
-			snap := getMemorySnapshot()
-			if paging := queryPagingCounters(); paging.Valid {
-				s.lastPaging = paging
-				s.lastPagingAt = now
-			}
-			s.updateTrayTooltip(snap)
-			if !s.queue.busy {
-				if tier, trigger := s.guard.Evaluate(now, snap, isFullscreenOrBusy()); trigger {
-					s.startOptimization(tier, TriggerAuto, false, 0)
-				}
-			}
-
-			commitLevel, commitTrigger := s.guard.EvaluateCommit(now, snap)
-			leakDue := s.cfg.LeakWatchEnabled && (s.lastLeakSample.IsZero() || now.Sub(s.lastLeakSample) >= time.Duration(s.cfg.LeakSampleIntervalSec)*time.Second)
-			var procs []ProcessInfo
-			if commitTrigger || leakDue {
-				procs = listProcesses()
-			}
-			balloonSent := false
-			if commitTrigger {
-				title, body := formatCommitAlert(commitLevel, snap, topCommitProcesses(procs, commitAlertTopProcs))
-				s.showBalloon(title, body)
-				balloonSent = true
-			}
-			if leakDue {
-				s.lastLeakSample = now
-				guardList := NewProcessGuardList(s.cfg.ProtectedProcesses)
-				suspects := s.leakWatch.Observe(now, procs, s.cfg, guardList, uint32(os.Getpid()))
-				if len(suspects) > 0 {
-					s.pendingLeakAlerts = append(s.pendingLeakAlerts, suspects...)
-				}
-			}
-			if !balloonSent && len(s.pendingLeakAlerts) > 0 {
-				next := s.pendingLeakAlerts[0]
-				s.pendingLeakAlerts = s.pendingLeakAlerts[1:]
-				title, body := formatLeakAlert(next)
-				s.showBalloon(title, body)
-			}
+			s.runSampleTick(false)
 		} else if wParam == timerEffectID {
 			s.finalizePendingEffect(false)
 		}
 		return 0
 	case wmDestroy:
 		if s != nil {
+			s.stopLowMemoryWatcher()
 			if s.fgHook != 0 {
 				procUnhookWinEvent.Call(s.fgHook)
 				s.fgHook = 0
@@ -728,7 +800,8 @@ func RunTrayApp(cfg Config, cfgPath string, mutexHandle uintptr) {
 		s.fgHook = hook
 	}
 	s.refreshAutoStartAsync()
-	procSetTimer.Call(hwnd, timerSmartID, uintptr(normCfg.SampleIntervalSec*1000), 0)
+	s.startLowMemoryWatcher()
+	s.setSampleInterval(time.Duration(normCfg.SampleIntervalSec) * time.Second)
 
 	var m msg
 	for {

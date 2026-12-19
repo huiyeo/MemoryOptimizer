@@ -11,6 +11,7 @@ const (
 	referenceRAMBytes uint64 = 16 * 1024 * 1024 * 1024
 	thresholdScaleMin        = 0.5
 	thresholdScaleMax        = 2.5
+	samplingMarginPct uint32 = 5
 )
 
 type thresholdSet struct {
@@ -270,6 +271,21 @@ func (g *SmartGuard) Evaluate(now time.Time, snap MemorySnapshot, fullscreen boo
 		tier = g.tierCap
 	}
 	return tier, true
+}
+
+func nextSampleInterval(snap MemorySnapshot, sustainCount, commitSustain int, commitLevel CommitLevel, cfg Config) time.Duration {
+	if sustainCount > 0 || commitSustain > 0 || commitLevel != CommitOK {
+		return time.Duration(cfg.SampleIntervalSec) * time.Second
+	}
+	if snap.TotalBytes > 0 && snap.LoadPct+samplingMarginPct >= cfg.LightLoadPct {
+		return time.Duration(cfg.SampleIntervalSec) * time.Second
+	}
+	return time.Duration(cfg.IdleSampleIntervalSec) * time.Second
+}
+
+// NextSampleInterval returns the adaptive fast/idle polling interval for the next tick.
+func (g *SmartGuard) NextSampleInterval(snap MemorySnapshot) time.Duration {
+	return nextSampleInterval(snap, g.sustainCount, g.commitSustain, g.lastCommitLevel, g.cfg)
 }
 
 func (g *SmartGuard) backoffCooldownSec(tier CleanupTier, level int) int {

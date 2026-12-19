@@ -486,3 +486,40 @@ func TestSmartGuardTrendPredictionTriggersEarlier(t *testing.T) {
 		}
 	}
 }
+
+func TestSmartGuardNextSampleInterval(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.SampleIntervalSec = 5
+	cfg.IdleSampleIntervalSec = 30
+	cfg.LightLoadPct = 75
+	cfg.SustainSamples = 2
+	guard := NewSmartGuard(cfg)
+
+	fast := 5 * time.Second
+	idle := 30 * time.Second
+
+	// Low load -> idle interval.
+	low := MemorySnapshot{TotalBytes: 16 * testGB, AvailBytes: 10 * testGB, LoadPct: 40}
+	if got := guard.NextSampleInterval(low); got != idle {
+		t.Fatalf("low load interval = %v, want %v", got, idle)
+	}
+
+	// Within samplingMarginPct (75 - 5 = 70%) -> fast interval.
+	near := MemorySnapshot{TotalBytes: 16 * testGB, AvailBytes: 5 * testGB, LoadPct: 70}
+	if got := guard.NextSampleInterval(near); got != fast {
+		t.Fatalf("near-threshold interval = %v, want %v", got, fast)
+	}
+
+	// Active sustain counter -> fast interval even if snapshot drops briefly.
+	guard.sustainCount = 1
+	if got := guard.NextSampleInterval(low); got != fast {
+		t.Fatalf("sustain active interval = %v, want %v", got, fast)
+	}
+	guard.sustainCount = 0
+
+	// Active commit alert level -> fast interval.
+	guard.lastCommitLevel = CommitWarn
+	if got := guard.NextSampleInterval(low); got != fast {
+		t.Fatalf("commit warn interval = %v, want %v", got, fast)
+	}
+}

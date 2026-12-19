@@ -235,3 +235,23 @@ func TestConfigTrendNormalize(t *testing.T) {
 		t.Fatalf("trend normalize got window=%d horizon=%d, want 6/300", cfg.TrendWindowSamples, cfg.TrendHorizonSec)
 	}
 }
+
+func TestConfigIdleSampleIntervalNormalize(t *testing.T) {
+	pLow := filepath.Join(t.TempDir(), "low.json")
+	if err := os.WriteFile(pLow, []byte(`{"sample_interval_sec": 10, "idle_sample_interval_sec": 4}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfgLow, err := LoadConfig(pLow)
+	if err != nil || cfgLow.IdleSampleIntervalSec != 30 {
+		t.Fatalf("low idle_sample_interval_sec = (%d, %v), want (30, nil)", cfgLow.IdleSampleIntervalSec, err)
+	}
+
+	pHigh := filepath.Join(t.TempDir(), "high.json")
+	if err := os.WriteFile(pHigh, []byte(`{"idle_sample_interval_sec": 999}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfgHigh, err := LoadConfig(pHigh)
+	if err != nil || cfgHigh.IdleSampleIntervalSec != 300 {
+		t.Fatalf("high idle_sample_interval_sec = (%d, %v), want (300, nil)", cfgHigh.IdleSampleIntervalSec, err)
+	}
+}
