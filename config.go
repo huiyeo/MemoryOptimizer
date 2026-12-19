@@ -31,6 +31,7 @@ type Config struct {
 	ReboundWindowSec      int      `json:"rebound_window_sec"`
 	ReboundPct            uint32   `json:"rebound_pct"`
 	HarmfulRefaultPct     uint32   `json:"harmful_refault_pct"`
+	HistoryMaxEntries     int      `json:"history_max_entries"`
 	MinWorkingSetMB       uint64   `json:"min_working_set_mb"`
 	TrimWorkers           int      `json:"trim_workers"`
 	RespectFullscreen     bool     `json:"respect_fullscreen"`
@@ -63,6 +64,7 @@ func DefaultConfig() Config {
 		ReboundWindowSec:      60,
 		ReboundPct:            80,
 		HarmfulRefaultPct:     50,
+		HistoryMaxEntries:     2000,
 		MinWorkingSetMB:       16,
 		TrimWorkers:           8,
 		RespectFullscreen:     true,
@@ -147,6 +149,11 @@ func (c Config) Normalize() Config {
 	if c.HarmfulRefaultPct == 0 || c.HarmfulRefaultPct > 1000 {
 		c.HarmfulRefaultPct = def.HarmfulRefaultPct
 	}
+	if c.HistoryMaxEntries < 100 {
+		c.HistoryMaxEntries = def.HistoryMaxEntries
+	} else if c.HistoryMaxEntries > 20000 {
+		c.HistoryMaxEntries = 20000
+	}
 	if c.MinWorkingSetMB == 0 {
 		c.MinWorkingSetMB = def.MinWorkingSetMB
 	}
@@ -190,19 +197,13 @@ func LoadConfig(path string) (Config, error) {
 	return cfg.Normalize(), nil
 }
 
-// SaveConfig writes cfg atomically as formatted JSON to path.
-func SaveConfig(path string, cfg Config) error {
+// writeFileAtomic writes data via a temporary sibling file and renames it into place.
+func writeFileAtomic(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(cfg.Normalize(), "", "  ")
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
-
-	tmp, err := os.CreateTemp(dir, ".config-*.tmp")
+	tmp, err := os.CreateTemp(dir, ".write-*.tmp")
 	if err != nil {
 		return os.WriteFile(path, data, 0o644)
 	}
@@ -221,4 +222,14 @@ func SaveConfig(path string, cfg Config) error {
 		return os.WriteFile(path, data, 0o644)
 	}
 	return nil
+}
+
+// SaveConfig writes cfg atomically as formatted JSON to path.
+func SaveConfig(path string, cfg Config) error {
+	data, err := json.MarshalIndent(cfg.Normalize(), "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	return writeFileAtomic(path, data)
 }

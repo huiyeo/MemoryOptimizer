@@ -106,6 +106,7 @@ type trayAppState struct {
 	cfgModTime         time.Time
 	cfg                Config
 	guard              *SmartGuard
+	history            []HistoryEntry
 	elevated           bool
 	taskbarCreated     uint32
 	queue              optimizeQueue
@@ -251,8 +252,19 @@ func (s *trayAppState) finalizePendingEffect(unknown bool) {
 		}, s.cfg)
 	}
 	s.guard.RecordAssessment(now, pe.result, assessment)
+	entry := newHistoryEntry(now, pe.result, assessment)
+	s.appendHistoryEntry(entry)
 	if !unknown && snap.TotalBytes > 0 {
 		s.updateTrayTooltip(snap)
+	}
+}
+
+func (s *trayAppState) appendHistoryEntry(entry HistoryEntry) {
+	maxEntries := s.cfg.HistoryMaxEntries
+	_ = AppendHistory(HistoryPath(s.cfgPath), entry, maxEntries)
+	s.history = append(s.history, entry)
+	if maxEntries > 0 && len(s.history) > maxEntries {
+		s.history = s.history[len(s.history)-maxEntries:]
 	}
 }
 
@@ -321,6 +333,9 @@ func (s *trayAppState) showContextMenu() {
 		return
 	}
 	defer procDestroyMenu.Call(menu)
+
+	appendMenuText(menu, mfString|mfGrayed, 0, formatHistorySummary(SummarizeDay(s.history, time.Now())))
+	procAppendMenuW.Call(menu, mfSeparator, 0, 0)
 
 	appendMenuText(menu, mfString, cmdOptimizeBalanced, "立即优化（均衡档）")
 	appendMenuText(menu, mfString, cmdOptimizeAggressive, "强力优化")
@@ -560,12 +575,14 @@ func RunTrayApp(cfg Config, cfgPath string, mutexHandle uintptr) {
 		smIcon = 16
 	}
 
+	history, _ := LoadHistory(HistoryPath(cfgPath), normCfg.HistoryMaxEntries)
 	s := &trayAppState{
 		mutexHandle: mutexHandle,
 		cfgPath:     cfgPath,
 		cfgModTime:  modTime,
 		cfg:         normCfg,
 		guard:       NewSmartGuard(normCfg),
+		history:     history,
 		elevated:    isElevated(),
 		hIcon:       loadEmbeddedTrayIcon(int32(smIcon)),
 	}

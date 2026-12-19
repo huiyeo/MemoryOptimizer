@@ -4,7 +4,7 @@ MemoryOptimizer 的领域词汇。Issue、refactor 提案、测试名在命名�
 
 ## OptimizeResult
 
-一次 `RunMemoryOptimization` 的完整结果：`Before` / `After` 两份 `MemorySnapshot`、`FreedBytes`、`Elevated`、`TrimmedProcs`、`SkippedProcs`、`Tier`（`清理档位`）、`Trigger`（触发来源），以及内核清理部分的 `Kernel`。
+一次 `RunMemoryOptimization` 的完整结果：`Before` / `After` 两份 `MemorySnapshot`、`FreedBytes`（可用内存增量，不等于真实持续收益）、`Elevated`、`TrimmedProcs`、`SkippedProcs`、`Tier`（`清理档位`）、`Trigger`（触发来源）、内核清理部分的 `Kernel`，以及用于闭环度量的 `PagingBefore` / `PagingAfter` 与 `ListsBefore` / `ListsAfter`。
 
 ## MemorySnapshot
 
@@ -58,4 +58,24 @@ UI 徽标，条件为 `KernelOutcome == KernelCleaned`。部分成功仍显示�
 
 ## 防抖动抑制（ThrashingGuard）
 
-通过冷却期、低收益指数退避与全屏/演示状态检测，阻止自动优化在内存刚需或专注场景下反复空转的保护机制。
+通过冷却期、低收益指数退避、`效果评估`回馈的`档位上限`与全屏/演示状态检测，阻止自动优化在内存刚需或专注场景下反复空转的保护机制。
+
+## 效果评估（EffectAssessment）
+
+一次优化完成 `rebound_window_sec` 后复测得到的闭环结论，包含净保留字节数（`RetainedBytes`）、`回弹`比例（`ReboundPct`）、额外硬缺页读回字节数（`ExtraHardFaultBytes`）及四值结论（`unknown` / `useful` / `rebounded` / `harmful`）。
+
+## 回弹
+
+复测时可用内存相比清理刚结束时回落的比例（相对于 `FreedBytes`）；达到 `rebound_pct` 阈值时判定为 `rebounded`。
+
+## 有害清理
+
+复测窗口内扣除基线速率后的额外硬缺页读回字节数达到 `FreedBytes` 的 `harmful_refault_pct` 比例时，判定该次清理为 `harmful`。
+
+## 档位上限（tierCap）
+
+`ThrashingGuard` 动态维护的后台自动优化最高允许`清理档位`，默认`强力档`；遇到`有害清理`时下调，在`有效`运行或负载回落后恢复。
+
+## 优化历史
+
+保存在配置目录旁 `history.jsonl` 中的滚动记录，保存每次优化的结果与`效果评估`摘要，供托盘菜单展示当日统计与阈值调优参考。

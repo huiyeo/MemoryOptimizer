@@ -76,3 +76,22 @@ func approxFrac(got, want float64) bool {
 	}
 	return d < 1e-9
 }
+
+func TestFormatHistorySummary(t *testing.T) {
+	if got := formatHistorySummary(HistorySummary{}); got != "今日尚未优化" {
+		t.Fatalf("empty summary = %q, want 今日尚未优化", got)
+	}
+	got := formatHistorySummary(HistorySummary{
+		Runs:     3,
+		Useful:   2,
+		Retained: 1536 * 1024 * 1024,
+	})
+	want := "今日 3 次 · 净释放 1.50 GB · 有效 2/3"
+	if got != want {
+		t.Fatalf("summary = %q, want %q", got, want)
+	}
+	neg := formatHistorySummary(HistorySummary{Runs: 1, Useful: 0, Retained: -4096})
+	if neg != "今日 1 次 · 净释放 0 MB · 有效 0/1" {
+		t.Fatalf("negative retained summary = %q", neg)
+	}
+}

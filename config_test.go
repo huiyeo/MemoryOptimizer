@@ -105,7 +105,8 @@ func TestConfigEffectAssessmentDefaultsAndNormalize(t *testing.T) {
 	content := `{
   "rebound_window_sec": 5,
   "rebound_pct": 150,
-  "harmful_refault_pct": 0
+  "harmful_refault_pct": 0,
+  "history_max_entries": 10
 }`
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
@@ -114,8 +115,8 @@ func TestConfigEffectAssessmentDefaultsAndNormalize(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfig error = %v", err)
 	}
-	if cfg.ReboundWindowSec != 60 || cfg.ReboundPct != 80 || cfg.HarmfulRefaultPct != 50 {
-		t.Fatalf("invalid effect config not normalized: window=%d rebound=%d harmful=%d",
-			cfg.ReboundWindowSec, cfg.ReboundPct, cfg.HarmfulRefaultPct)
+	if cfg.ReboundWindowSec != 60 || cfg.ReboundPct != 80 || cfg.HarmfulRefaultPct != 50 || cfg.HistoryMaxEntries != 2000 {
+		t.Fatalf("invalid effect/history config not normalized: window=%d rebound=%d harmful=%d history=%d",
+			cfg.ReboundWindowSec, cfg.ReboundPct, cfg.HarmfulRefaultPct, cfg.HistoryMaxEntries)
 	}
 }

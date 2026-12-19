@@ -89,6 +89,10 @@
   "low_yield_min_freed_mb": 64,
   "low_yield_min_drop_pct": 2,
   "reset_load_pct": 70,
+  "rebound_window_sec": 60,
+  "rebound_pct": 80,
+  "harmful_refault_pct": 50,
+  "history_max_entries": 2000,
   "min_working_set_mb": 16,
   "trim_workers": 8,
   "respect_fullscreen": true,
@@ -104,6 +108,7 @@
   - 强力档：占用率 $\ge 92\%$ 且可用内存 $< 1024\text{ MB}$，或提交内存占比 $\ge 90\%$（防止即将 OOM）
 - **磁盘保护（`min_disk_free_mb` / `min_disk_free_pct`）**：执行 `FlushModifiedList` 前检查系统盘剩余空间，低于 `2048 MB` 或 `5%` 时自动跳过刷脏页，避免 SSD 写满时加剧写放大或卡顿；两项均设为 `0` 可关闭保护。
 - **ThrashingGuard 防抖动**：常规冷却 `cooldown_sec`（300 秒），强力档冷却 `aggressive_cooldown_sec`（600 秒）；若连续出现低收益（释放不足 `low_yield_min_freed_mb` 且占用降幅不足 `low_yield_min_drop_pct`），冷却时间将指数退避至最高 `max_backoff_sec`（1800 秒），直到内存占用回落到 `reset_load_pct`（70%）以下且提交压力回落。
+- **效果评估与优化历史**：托盘模式下每次优化完成后等待 `rebound_window_sec`（默认 60 秒）复测，根据回弹率（`rebound_pct`，默认 80%）与额外硬缺页读回量（`harmful_refault_pct`，默认 50%）给出有效 / 回弹 / 有害结论并回馈退避与自动档位上限；历史记录保存在配置目录旁的 `history.jsonl`（上限 `history_max_entries`，默认 2000），托盘右键菜单顶部展示当日汇总。
 - **全屏避让 (`respect_fullscreen`)**：开启时，结合 `SHQueryUserNotificationState` 与无边框全屏窗口检测，在全屏游戏、播放器或演示状态下抑制常规自动优化；仅当达到强力档紧急阈值时降级为轻度档执行，兼顾流畅度。
 - **进程保护与裁剪参数**：`min_working_set_mb` 跳过工作集小于 16 MB 的小进程；`trim_workers` 控制并发裁剪协程数；可在 `protected_processes` 中追加需要保护的进程名（如 `["obs64.exe", "javaw.exe"]`）。
 

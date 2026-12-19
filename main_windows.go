@@ -68,7 +68,10 @@ func main() {
 
 	if opts.Once {
 		RunToastUI(func() OptimizeResult {
-			return RunMemoryOptimization(opts.Tier, TriggerManual, cfg)
+			res := RunMemoryOptimization(opts.Tier, TriggerManual, cfg)
+			entry := newHistoryEntry(time.Now(), res, EffectAssessment{Verdict: EffectUnknown})
+			_ = AppendHistory(HistoryPath(cfgPath), entry, cfg.HistoryMaxEntries)
+			return res
 		})
 		return
 	}

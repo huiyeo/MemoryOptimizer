@@ -64,3 +64,10 @@ func clampPercent(p uint32) float64 {
 	}
 	return float64(p) / 100
 }
+
+func formatHistorySummary(s HistorySummary) string {
+	if s.Runs <= 0 {
+		return "今日尚未优化"
+	}
+	return fmt.Sprintf("今日 %d 次 · 净释放 %s · 有效 %d/%d", s.Runs, formatFreed(s.Retained), s.Useful, s.Runs)
+}
