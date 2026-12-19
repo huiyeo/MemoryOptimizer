@@ -20,13 +20,16 @@ git config core.hooksPath .githooks
 
 ## 分支 2：WSL2（存在 `/mnt/c`）
 
-先运行 `./scripts/check.sh`。如需在本机实测 `*_windows_test.go`，先交叉编译测试二进制并切换至 `/mnt/c` 再执行，避免 Windows 进程以 UNC 路径作为当前目录引发警告或卡顿：
+先运行 `./scripts/check.sh`。如需在本机实测 `*_windows_test.go`，先交叉编译并复制到 NTFS 临时路径（避免直接从 `\\wsl.localhost\...` 拉起 `.exe` 卡死），再切换至 `/mnt/c` 执行：
 
 ```bash
 GOOS=windows GOARCH=amd64 go test -c -o .cache/gotmp/memopt_test.exe .
-(cd /mnt/c && "$OLDPWD/.cache/gotmp/memopt_test.exe" -test.v)
-rm -f .cache/gotmp/memopt_test.exe
+cp .cache/gotmp/memopt_test.exe /mnt/c/Windows/Temp/memopt_test.exe
+(cd /mnt/c && WSL_INTEROP=/run/WSL/2_interop timeout 30 /mnt/c/Windows/Temp/memopt_test.exe -test.v -test.count=1)
+rm -f .cache/gotmp/memopt_test.exe /mnt/c/Windows/Temp/memopt_test.exe
 ```
+
+若当前终端继承的 `WSL_INTEROP` 套接字失效，改用 `/run/WSL/2_interop`（或 `/run/WSL/1_interop`）。
 
 ## 分支 3：Windows 原生沙箱
 
@@ -53,7 +56,7 @@ go build -trimpath -ldflags "-s -w -H=windowsgui" -o "$env:GOTMPDIR\MemoryOptimi
 
 ## 沙箱与推送边界
 
-- **受限沙箱**：`.git` 为只读，且可能隐藏宿主机 `~/.config/gh`。沙箱内 `gh` 报未登录不代表宿主机未登录；涉及 Git 写操作或 `gh` 远端查询须在非沙箱权限下执行。
+- **受限沙箱**：`.git` 为只读，且会隐藏宿主机 `~/.config/gh`、`/mnt/c`、`/mnt/d` 与 WSL2 互操作。沙箱内 `gh` 报未登录或看不到 `/mnt/c` 不代表宿主机不存在；涉及 Git 写操作、`gh` 远端查询或通过 `/mnt/c` 实测 Windows 二进制时须在非沙箱权限下执行。
 - **Windows 沙箱推送**：凭据助手 `!gh auth git-credential` 在 `workspace-write` 策略下会因 `sh.exe` 无法创建管道报错（Win32 error 5），改用一次性 Authorization 头：
 
 ```powershell
