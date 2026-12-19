@@ -42,6 +42,9 @@ func TestSystemDiskSafeGuardRespectsDisabledThreshold(t *testing.T) {
 	// Smoke-test live Win32 probes (read-only, no system mutation).
 	_ = isSystemDiskSafeForFlush(2048, 5)
 	_ = isFullscreenOrBusy()
+	if err := procGetSystemPowerStatus.Find(); err != nil {
+		t.Fatalf("GetSystemPowerStatus not found: %v", err)
+	}
 	_ = getPowerState()
 	stats := queryMemoryListStats()
 	if stats.Valid && stats.FreeBytes == 0 && stats.StandbyBytes == 0 {
@@ -101,5 +104,26 @@ func TestForegroundHookProcResolvableAndSafe(t *testing.T) {
 	)
 	if hook != 0 {
 		procUnhookWinEvent.Call(hook)
+	}
+}
+
+func TestLowMemoryNotificationHandleLifecycle(t *testing.T) {
+	const waitFailed = 0xFFFFFFFF
+
+	if err := procCreateMemoryResourceNotification.Find(); err != nil {
+		t.Fatalf("CreateMemoryResourceNotification not found: %v", err)
+	}
+	if err := procWaitForSingleObject.Find(); err != nil {
+		t.Fatalf("WaitForSingleObject not found: %v", err)
+	}
+	h, _, err := procCreateMemoryResourceNotification.Call(lowMemoryResourceNotification)
+	if h == 0 || h == ^uintptr(0) {
+		t.Fatalf("CreateMemoryResourceNotification failed: handle=%#x err=%v", h, err)
+	}
+	defer procCloseHandle.Call(h)
+
+	res, _, _ := procWaitForSingleObject.Call(h, 0)
+	if res == waitFailed {
+		t.Fatalf("WaitForSingleObject returned WAIT_FAILED")
 	}
 }
