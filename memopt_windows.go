@@ -65,6 +65,9 @@ const (
 	gwlStyle                = ^uintptr(15) // GWL_STYLE (-16)
 	wsCaption               = 0x00C00000
 	wsThickFrame            = 0x00040000
+
+	// settleDelay lets the memory manager finish list transitions before the after-snapshot.
+	settleDelay = 150 * time.Millisecond
 )
 
 type memoryStatusEx struct {
@@ -489,7 +492,7 @@ func liveSystemProbe(cfg Config, overrideForegroundPID uint32) systemProbe {
 			return TrimProcessesConcurrently(procs, opts, trimSingleProcessWithThreshold)
 		},
 		settle: func() {
-			time.Sleep(150 * time.Millisecond)
+			time.Sleep(settleDelay)
 		},
 		canFlushDisk: func() bool {
 			return isSystemDiskSafeForFlush(normCfg.MinDiskFreeMB, normCfg.MinDiskFreePct)
