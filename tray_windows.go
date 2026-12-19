@@ -22,6 +22,8 @@ var (
 	procSetForegroundWindow         = modUser32.NewProc("SetForegroundWindow")
 	procGetSystemMetrics            = modUser32.NewProc("GetSystemMetrics")
 	procMessageBoxW                 = modUser32.NewProc("MessageBoxW")
+	procSetWinEventHook             = modUser32.NewProc("SetWinEventHook")
+	procUnhookWinEvent              = modUser32.NewProc("UnhookWinEvent")
 	procShellNotifyIconW            = modShell32.NewProc("Shell_NotifyIconW")
 )
 
@@ -65,6 +67,10 @@ const (
 	cmdElevateRestart     = 1005
 	cmdOpenConfigDir      = 1006
 	cmdExit               = 1007
+
+	eventSystemForeground  = 0x0003
+	winEventOutOfContext   = 0x0000
+	winEventSkipOwnProcess = 0x0002
 )
 
 type guid struct {
@@ -106,6 +112,9 @@ type trayAppState struct {
 	cfgModTime         time.Time
 	cfg                Config
 	guard              *SmartGuard
+	activity           *ActivityTracker
+	fgHook             uintptr
+	fgHookCb           uintptr
 	history            []HistoryEntry
 	elevated           bool
 	taskbarCreated     uint32
@@ -285,8 +294,12 @@ func (s *trayAppState) launchOptimization(req optimizeRequest) {
 	}
 	cfgSnapshot := s.cfg
 	hwnd := s.hwnd
+	ctx := trimContext{
+		Activity: s.activity,
+		MinIdle:  time.Duration(cfgSnapshot.IdleTrimMinSec) * time.Second,
+	}
 	go func() {
-		res := RunMemoryOptimizationWithForeground(req.Tier, req.Trigger, cfgSnapshot, req.ForegroundPID)
+		res := RunMemoryOptimizationWithContext(req.Tier, req.Trigger, cfgSnapshot, req.ForegroundPID, ctx)
 		s.resultMu.Lock()
 		s.completedResult = res
 		s.resultMu.Unlock()
@@ -537,6 +550,10 @@ func trayWndProc(hwnd uintptr, uMsg uint32, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmDestroy:
 		if s != nil {
+			if s.fgHook != 0 {
+				procUnhookWinEvent.Call(s.fgHook)
+				s.fgHook = 0
+			}
 			s.finalizePendingEffect(true)
 			procKillTimer.Call(hwnd, timerSmartID)
 			s.removeTrayIcon()
@@ -555,6 +572,19 @@ func trayWndProc(hwnd uintptr, uMsg uint32, wParam, lParam uintptr) uintptr {
 	}
 	ret, _, _ := procDefWindowProcW.Call(hwnd, uintptr(uMsg), wParam, lParam)
 	return ret
+}
+
+func foregroundEventProc(hWinEventHook, event, hwnd, idObject, idChild, idEventThread, dwmsEventTime uintptr) uintptr {
+	s := appTray
+	if s == nil || s.activity == nil || hwnd == 0 {
+		return 0
+	}
+	var pid uint32
+	procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	if pid != 0 {
+		s.activity.MarkForeground(pid, time.Now())
+	}
+	return 0
 }
 
 // RunTrayApp hosts the SmartGuard background monitor and system tray UI.
@@ -576,12 +606,17 @@ func RunTrayApp(cfg Config, cfgPath string, mutexHandle uintptr) {
 	}
 
 	history, _ := LoadHistory(HistoryPath(cfgPath), normCfg.HistoryMaxEntries)
+	activity := NewActivityTracker()
+	if fg := getForegroundPID(); fg != 0 {
+		activity.MarkForeground(fg, time.Now())
+	}
 	s := &trayAppState{
 		mutexHandle: mutexHandle,
 		cfgPath:     cfgPath,
 		cfgModTime:  modTime,
 		cfg:         normCfg,
 		guard:       NewSmartGuard(normCfg),
+		activity:    activity,
 		history:     history,
 		elevated:    isElevated(),
 		hIcon:       loadEmbeddedTrayIcon(int32(smIcon)),
@@ -630,6 +665,19 @@ func RunTrayApp(cfg Config, cfgPath string, mutexHandle uintptr) {
 	}
 
 	s.addTrayIcon()
+	if procSetWinEventHook.Find() == nil {
+		s.fgHookCb = syscall.NewCallback(foregroundEventProc)
+		hook, _, _ := procSetWinEventHook.Call(
+			eventSystemForeground,
+			eventSystemForeground,
+			0,
+			s.fgHookCb,
+			0,
+			0,
+			winEventOutOfContext|winEventSkipOwnProcess,
+		)
+		s.fgHook = hook
+	}
 	s.refreshAutoStartAsync()
 	procSetTimer.Call(hwnd, timerSmartID, uintptr(normCfg.SampleIntervalSec*1000), 0)
 

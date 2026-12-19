@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // CleanupTier is the closed set of memory optimization intensity levels.
@@ -189,6 +190,17 @@ type TrimOptions struct {
 	MinWorkingSetBytes uint64
 	Workers            int
 	Guard              *ProcessGuardList
+	Activity           *ActivityTracker
+	MinIdle            time.Duration
+	Now                time.Time
+}
+
+func isRecentlyActive(p ProcessInfo, opts TrimOptions) bool {
+	if opts.Trigger != TriggerAuto || opts.Activity == nil || opts.MinIdle <= 0 {
+		return false
+	}
+	idle, known := opts.Activity.IdleFor(p, opts.Now)
+	return known && idle < opts.MinIdle
 }
 
 // TrimProcessesConcurrently filters processes against guard/threshold policies and trims eligible PIDs
@@ -210,6 +222,10 @@ func TrimProcessesConcurrently(procs []ProcessInfo, opts TrimOptions, trimOne fu
 	skipped := 0
 	for _, p := range procs {
 		if guard.IsProtected(p, opts.SelfPID, opts.ForegroundPID, skipFg) {
+			skipped++
+			continue
+		}
+		if isRecentlyActive(p, opts) {
 			skipped++
 			continue
 		}

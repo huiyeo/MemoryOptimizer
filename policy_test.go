@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestProcessGuardListProtectsCoreSelfAndUserEntries(t *testing.T) {
@@ -236,5 +237,69 @@ func TestTrimProcessesConcurrentlyOrdersByWorkingSetDesc(t *testing.T) {
 	})
 	if len(order) != 3 || order[0] != 20 || order[1] != 30 || order[2] != 10 {
 		t.Fatalf("trim order = %v, want [20 30 10]", order)
+	}
+}
+
+func TestTrimProcessesConcurrentlyIdleFilter(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	tracker := NewActivityTracker()
+	tracker.MarkForeground(10, now.Add(-2*time.Minute))  // recent
+	tracker.MarkForeground(20, now.Add(-20*time.Minute)) // idle long enough
+	// PID 30 never seen in foreground -> treated as idle.
+
+	procs := []ProcessInfo{
+		{PID: 10, Name: "recent.exe", WorkingSetBytes: 100 * 1024 * 1024},
+		{PID: 20, Name: "idle.exe", WorkingSetBytes: 100 * 1024 * 1024},
+		{PID: 30, Name: "bg.exe", WorkingSetBytes: 100 * 1024 * 1024},
+	}
+
+	// Auto mode skips PID 10 only.
+	seenAuto := map[uint32]bool{}
+	trimmed, skipped := TrimProcessesConcurrently(procs, TrimOptions{
+		Tier:     TierBalanced,
+		Trigger:  TriggerAuto,
+		Workers:  1,
+		Guard:    NewProcessGuardList(nil),
+		Activity: tracker,
+		MinIdle:  10 * time.Minute,
+		Now:      now,
+	}, func(pid uint32, minWS uint64) (bool, bool) {
+		seenAuto[pid] = true
+		return true, false
+	})
+	if seenAuto[10] || !seenAuto[20] || !seenAuto[30] || trimmed != 2 || skipped != 1 {
+		t.Fatalf("auto idle filter seen=%v trimmed=%d skipped=%d, want 20/30 trimmed and 10 skipped", seenAuto, trimmed, skipped)
+	}
+
+	// Manual mode ignores idle filter.
+	trimmedManual, skippedManual := TrimProcessesConcurrently(procs, TrimOptions{
+		Tier:     TierBalanced,
+		Trigger:  TriggerManual,
+		Workers:  1,
+		Guard:    NewProcessGuardList(nil),
+		Activity: tracker,
+		MinIdle:  10 * time.Minute,
+		Now:      now,
+	}, func(pid uint32, minWS uint64) (bool, bool) {
+		return true, false
+	})
+	if trimmedManual != 3 || skippedManual != 0 {
+		t.Fatalf("manual must ignore idle filter, got trimmed=%d skipped=%d", trimmedManual, skippedManual)
+	}
+
+	// MinIdle == 0 disables idle filter even on TriggerAuto.
+	trimmedOff, skippedOff := TrimProcessesConcurrently(procs, TrimOptions{
+		Tier:     TierBalanced,
+		Trigger:  TriggerAuto,
+		Workers:  1,
+		Guard:    NewProcessGuardList(nil),
+		Activity: tracker,
+		MinIdle:  0,
+		Now:      now,
+	}, func(pid uint32, minWS uint64) (bool, bool) {
+		return true, false
+	})
+	if trimmedOff != 3 || skippedOff != 0 {
+		t.Fatalf("MinIdle=0 must disable filter, got trimmed=%d skipped=%d", trimmedOff, skippedOff)
 	}
 }

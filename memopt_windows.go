@@ -552,7 +552,12 @@ func trimSingleProcessWithThreshold(pid uint32, minWS uint64) (bool, bool) {
 	return ok != 0, false
 }
 
-func liveSystemProbe(cfg Config, overrideForegroundPID uint32) systemProbe {
+type trimContext struct {
+	Activity *ActivityTracker
+	MinIdle  time.Duration
+}
+
+func liveSystemProbe(cfg Config, overrideForegroundPID uint32, ctx trimContext) systemProbe {
 	normCfg := cfg.Normalize()
 	guard := NewProcessGuardList(normCfg.ProtectedProcesses)
 	selfPID := uint32(os.Getpid())
@@ -565,6 +570,9 @@ func liveSystemProbe(cfg Config, overrideForegroundPID uint32) systemProbe {
 				fgPID = getForegroundPID()
 			}
 			procs := listProcesses()
+			if ctx.Activity != nil {
+				ctx.Activity.Prune(procs)
+			}
 			opts := TrimOptions{
 				Tier:               tier,
 				Trigger:            trigger,
@@ -573,6 +581,9 @@ func liveSystemProbe(cfg Config, overrideForegroundPID uint32) systemProbe {
 				MinWorkingSetBytes: normCfg.MinWorkingSetMB * 1024 * 1024,
 				Workers:            normCfg.TrimWorkers,
 				Guard:              guard,
+				Activity:           ctx.Activity,
+				MinIdle:            ctx.MinIdle,
+				Now:                time.Now(),
 			}
 			return TrimProcessesConcurrently(procs, opts, trimSingleProcessWithThreshold)
 		},
@@ -589,11 +600,16 @@ func liveSystemProbe(cfg Config, overrideForegroundPID uint32) systemProbe {
 
 // RunMemoryOptimization executes the complete tiered memory optimization routine.
 func RunMemoryOptimization(tier CleanupTier, trigger TriggerSource, cfg Config) OptimizeResult {
-	return RunMemoryOptimizationWithForeground(tier, trigger, cfg, 0)
+	return RunMemoryOptimizationWithContext(tier, trigger, cfg, 0, trimContext{})
 }
 
 // RunMemoryOptimizationWithForeground executes optimization using a pre-captured foreground PID
 // when invoked from UI surfaces such as a tray popup menu.
 func RunMemoryOptimizationWithForeground(tier CleanupTier, trigger TriggerSource, cfg Config, foregroundPID uint32) OptimizeResult {
-	return runMemoryOptimization(tier, trigger, grantKernelPrivileges, callSystemInformation, liveSystemProbe(cfg, foregroundPID))
+	return RunMemoryOptimizationWithContext(tier, trigger, cfg, foregroundPID, trimContext{})
+}
+
+// RunMemoryOptimizationWithContext executes optimization with foreground override and optional idle tracking.
+func RunMemoryOptimizationWithContext(tier CleanupTier, trigger TriggerSource, cfg Config, foregroundPID uint32, ctx trimContext) OptimizeResult {
+	return runMemoryOptimization(tier, trigger, grantKernelPrivileges, callSystemInformation, liveSystemProbe(cfg, foregroundPID, ctx))
 }

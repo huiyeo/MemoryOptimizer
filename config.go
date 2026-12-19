@@ -32,6 +32,7 @@ type Config struct {
 	ReboundPct            uint32   `json:"rebound_pct"`
 	HarmfulRefaultPct     uint32   `json:"harmful_refault_pct"`
 	HistoryMaxEntries     int      `json:"history_max_entries"`
+	IdleTrimMinSec        int      `json:"idle_trim_min_sec"`
 	MinWorkingSetMB       uint64   `json:"min_working_set_mb"`
 	TrimWorkers           int      `json:"trim_workers"`
 	RespectFullscreen     bool     `json:"respect_fullscreen"`
@@ -65,6 +66,7 @@ func DefaultConfig() Config {
 		ReboundPct:            80,
 		HarmfulRefaultPct:     50,
 		HistoryMaxEntries:     2000,
+		IdleTrimMinSec:        600,
 		MinWorkingSetMB:       16,
 		TrimWorkers:           8,
 		RespectFullscreen:     true,
@@ -153,6 +155,11 @@ func (c Config) Normalize() Config {
 		c.HistoryMaxEntries = def.HistoryMaxEntries
 	} else if c.HistoryMaxEntries > 20000 {
 		c.HistoryMaxEntries = 20000
+	}
+	if c.IdleTrimMinSec < 0 {
+		c.IdleTrimMinSec = def.IdleTrimMinSec
+	} else if c.IdleTrimMinSec > 86400 {
+		c.IdleTrimMinSec = 86400
 	}
 	if c.MinWorkingSetMB == 0 {
 		c.MinWorkingSetMB = def.MinWorkingSetMB

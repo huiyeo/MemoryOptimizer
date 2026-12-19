@@ -120,3 +120,32 @@ func TestConfigEffectAssessmentDefaultsAndNormalize(t *testing.T) {
 			cfg.ReboundWindowSec, cfg.ReboundPct, cfg.HarmfulRefaultPct, cfg.HistoryMaxEntries)
 	}
 }
+
+func TestConfigIdleTrimMinSecNormalize(t *testing.T) {
+	// Explicit 0 disables idle filtering and must be preserved.
+	pZero := filepath.Join(t.TempDir(), "zero.json")
+	if err := os.WriteFile(pZero, []byte(`{"idle_trim_min_sec": 0}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfgZero, err := LoadConfig(pZero)
+	if err != nil || cfgZero.IdleTrimMinSec != 0 {
+		t.Fatalf("explicit 0 idle_trim_min_sec = (%d, %v), want (0, nil)", cfgZero.IdleTrimMinSec, err)
+	}
+
+	// Negative resets to default 600; values > 86400 clamp to 86400.
+	pNeg := filepath.Join(t.TempDir(), "neg.json")
+	if err := os.WriteFile(pNeg, []byte(`{"idle_trim_min_sec": -10}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if cfgNeg, err := LoadConfig(pNeg); err != nil || cfgNeg.IdleTrimMinSec != 600 {
+		t.Fatalf("negative idle_trim_min_sec = (%d, %v), want (600, nil)", cfgNeg.IdleTrimMinSec, err)
+	}
+
+	pBig := filepath.Join(t.TempDir(), "big.json")
+	if err := os.WriteFile(pBig, []byte(`{"idle_trim_min_sec": 999999}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if cfgBig, err := LoadConfig(pBig); err != nil || cfgBig.IdleTrimMinSec != 86400 {
+		t.Fatalf("huge idle_trim_min_sec = (%d, %v), want (86400, nil)", cfgBig.IdleTrimMinSec, err)
+	}
+}
