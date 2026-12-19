@@ -91,3 +91,11 @@ UI 徽标，条件为 `KernelOutcome == KernelCleaned`。部分成功仍显示�
 ## 泄漏观察（LeakWatch）
 
 周期性跟踪非核心进程私有提交量（`PagefileUsage`）的历史趋势，当覆盖时长、增长量、当前总量与单调性同时满足阈值时弹出疑似内存泄漏气泡的监测机制。
+
+## 趋势预测
+
+基于最近 `trend_window_samples` 个可用物理内存样本做线性回归，在内存持续下滑时前推 `trend_horizon_sec` 秒预测压力并提前进入持续计数。
+
+## 自适应采样
+
+`SmartGuard` 在低负载或电池模式下使用慢档 `idle_sample_interval_sec` 轮询，在接近阈值、持续计数、提交告警或系统低内存事件唤醒时切至快档 `sample_interval_sec` 轮询的机制。

@@ -53,6 +53,7 @@ type Config struct {
 	MinWorkingSetMB        uint64   `json:"min_working_set_mb"`
 	TrimWorkers            int      `json:"trim_workers"`
 	RespectFullscreen      bool     `json:"respect_fullscreen"`
+	RespectBattery         bool     `json:"respect_battery"`
 	ProtectedProcesses     []string `json:"protected_processes"`
 }
 
@@ -98,6 +99,7 @@ func DefaultConfig() Config {
 		MinWorkingSetMB:        16,
 		TrimWorkers:            8,
 		RespectFullscreen:      true,
+		RespectBattery:         true,
 		ProtectedProcesses:     []string{},
 	}
 }

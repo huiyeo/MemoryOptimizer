@@ -26,6 +26,7 @@ var (
 	procGetDiskFreeSpaceExW              = modKernel32.NewProc("GetDiskFreeSpaceExW")
 	procCreateMemoryResourceNotification = modKernel32.NewProc("CreateMemoryResourceNotification")
 	procWaitForSingleObject              = modKernel32.NewProc("WaitForSingleObject")
+	procGetSystemPowerStatus             = modKernel32.NewProc("GetSystemPowerStatus")
 	procEmptyWorkingSet                  = modPsapi.NewProc("EmptyWorkingSet")
 	procGetProcessMemoryInfo             = modPsapi.NewProc("GetProcessMemoryInfo")
 	procNtSetSystemInformation           = modNtdll.NewProc("NtSetSystemInformation")
@@ -85,7 +86,20 @@ const (
 	lowMemoryResourceNotification = 0
 	waitObject0                   = 0
 	lowMemoryPollTimeoutMs        = 500
+
+	acLineOffline = 0
+	acLineUnknown = 255
+	powerSaverOn  = 1
 )
+
+type systemPowerStatus struct {
+	ACLineStatus        byte
+	BatteryFlag         byte
+	BatteryLifePercent  byte
+	SystemStatusFlag    byte
+	BatteryLifeTime     uint32
+	BatteryFullLifeTime uint32
+}
 
 type memoryStatusEx struct {
 	Length               uint32
@@ -441,6 +455,21 @@ func isForegroundBorderlessFullscreen() bool {
 		mi.Work.Left, mi.Work.Top, mi.Work.Right, mi.Work.Bottom,
 		hasCaption, hasThickFrame,
 	)
+}
+
+func getPowerState() PowerState {
+	if procGetSystemPowerStatus.Find() != nil {
+		return PowerState{}
+	}
+	var st systemPowerStatus
+	r, _, _ := procGetSystemPowerStatus.Call(uintptr(unsafe.Pointer(&st)))
+	if r == 0 {
+		return PowerState{}
+	}
+	return PowerState{
+		OnBattery: st.ACLineStatus == acLineOffline && st.ACLineStatus != acLineUnknown,
+		Saver:     st.SystemStatusFlag == powerSaverOn,
+	}
 }
 
 func isFullscreenOrBusy() bool {

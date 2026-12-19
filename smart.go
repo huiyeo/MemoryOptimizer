@@ -8,11 +8,24 @@ import (
 )
 
 const (
-	referenceRAMBytes uint64 = 16 * 1024 * 1024 * 1024
-	thresholdScaleMin        = 0.5
-	thresholdScaleMax        = 2.5
-	samplingMarginPct uint32 = 5
+	referenceRAMBytes         uint64 = 16 * 1024 * 1024 * 1024
+	thresholdScaleMin                = 0.5
+	thresholdScaleMax                = 2.5
+	samplingMarginPct         uint32 = 5
+	batteryCooldownMultiplier        = 2
 )
+
+// PowerState reflects host AC/battery and Windows Battery Saver state.
+type PowerState struct {
+	OnBattery bool
+	Saver     bool
+}
+
+// EvalContext bundles environmental signals used when evaluating SmartGuard pressure.
+type EvalContext struct {
+	Fullscreen bool
+	Power      PowerState
+}
 
 type thresholdSet struct {
 	lightMaxAvailMB      uint64
@@ -131,6 +144,7 @@ type SmartGuard struct {
 	commitAlertUntil time.Time
 	lastCommitLevel  CommitLevel
 	availHistory     []availSample
+	lastPower        PowerState
 }
 
 // NewSmartGuard constructs a SmartGuard using normalized configuration.
@@ -154,23 +168,24 @@ func (g *SmartGuard) UpdateConfig(cfg Config) {
 	}
 }
 
-// DesiredTier evaluates an instantaneous memory snapshot and fullscreen state into a CleanupTier.
-func (g *SmartGuard) DesiredTier(snap MemorySnapshot, fullscreen bool) (CleanupTier, bool) {
+// DesiredTier evaluates an instantaneous memory snapshot and evaluation context into a CleanupTier.
+func (g *SmartGuard) DesiredTier(snap MemorySnapshot, ctx EvalContext) (CleanupTier, bool) {
 	if snap.TotalBytes == 0 {
 		return TierLight, false
 	}
 	availMB := snap.AvailBytes / (1024 * 1024)
 	th := scaledThresholds(g.cfg, snap.TotalBytes)
+	suppress := (ctx.Fullscreen && g.cfg.RespectFullscreen) || (ctx.Power.Saver && g.cfg.RespectBattery)
 
 	if snap.LoadPct >= g.cfg.AggressiveLoadPct && availMB < th.aggressiveMaxAvailMB {
-		if fullscreen && g.cfg.RespectFullscreen {
-			// Emergency gentle fallback while keeping fullscreen experiences smooth.
+		if suppress {
+			// Emergency gentle fallback while keeping fullscreen/battery-saver experiences smooth.
 			return TierLight, true
 		}
 		return TierAggressive, true
 	}
 
-	if fullscreen && g.cfg.RespectFullscreen {
+	if suppress {
 		return TierLight, false
 	}
 
@@ -228,7 +243,8 @@ func (g *SmartGuard) recordAvailSample(now time.Time, availBytes uint64) {
 }
 
 // Evaluate checks whether SmartGuard should trigger an automatic optimization at now.
-func (g *SmartGuard) Evaluate(now time.Time, snap MemorySnapshot, fullscreen bool) (CleanupTier, bool) {
+func (g *SmartGuard) Evaluate(now time.Time, snap MemorySnapshot, ctx EvalContext) (CleanupTier, bool) {
+	g.lastPower = ctx.Power
 	if !g.cfg.SmartEnabled {
 		g.sustainCount = 0
 		g.availHistory = nil
@@ -249,9 +265,9 @@ func (g *SmartGuard) Evaluate(now time.Time, snap MemorySnapshot, fullscreen boo
 		return TierLight, false
 	}
 
-	tier, needed := g.DesiredTier(snap, fullscreen)
+	tier, needed := g.DesiredTier(snap, ctx)
 	if pred, hasPred := predictSnapshot(snap, g.availHistory, g.cfg.TrendWindowSamples, g.cfg.TrendHorizonSec); hasPred {
-		if predTier, predNeeded := g.DesiredTier(pred, fullscreen); predNeeded && (!needed || predTier > tier) {
+		if predTier, predNeeded := g.DesiredTier(pred, ctx); predNeeded && (!needed || predTier > tier) {
 			tier = predTier
 			needed = true
 		}
@@ -284,7 +300,10 @@ func nextSampleInterval(snap MemorySnapshot, sustainCount, commitSustain int, co
 }
 
 // NextSampleInterval returns the adaptive fast/idle polling interval for the next tick.
-func (g *SmartGuard) NextSampleInterval(snap MemorySnapshot) time.Duration {
+func (g *SmartGuard) NextSampleInterval(snap MemorySnapshot, power PowerState) time.Duration {
+	if g.cfg.RespectBattery && power.OnBattery {
+		return time.Duration(g.cfg.IdleSampleIntervalSec) * time.Second
+	}
 	return nextSampleInterval(snap, g.sustainCount, g.commitSustain, g.lastCommitLevel, g.cfg)
 }
 
@@ -300,6 +319,9 @@ func (g *SmartGuard) backoffCooldownSec(tier CleanupTier, level int) int {
 		mult = 6
 	}
 	cooldownSec := baseCooldown * mult
+	if g.cfg.RespectBattery && g.lastPower.OnBattery {
+		cooldownSec *= batteryCooldownMultiplier
+	}
 	if cooldownSec > g.cfg.MaxBackoffSec {
 		cooldownSec = g.cfg.MaxBackoffSec
 	}

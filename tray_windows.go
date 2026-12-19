@@ -516,8 +516,10 @@ func (s *trayAppState) runSampleTick(forceFast bool) {
 		s.lastPagingAt = now
 	}
 	s.updateTrayTooltip(snap)
+	power := getPowerState()
+	ctx := EvalContext{Fullscreen: isFullscreenOrBusy(), Power: power}
 	if !s.queue.busy {
-		if tier, trigger := s.guard.Evaluate(now, snap, isFullscreenOrBusy()); trigger {
+		if tier, trigger := s.guard.Evaluate(now, snap, ctx); trigger {
 			s.startOptimization(tier, TriggerAuto, false, 0)
 		}
 	}
@@ -549,8 +551,8 @@ func (s *trayAppState) runSampleTick(forceFast bool) {
 		s.showBalloon(title, body)
 	}
 
-	nextInterval := s.guard.NextSampleInterval(snap)
-	if forceFast {
+	nextInterval := s.guard.NextSampleInterval(snap, power)
+	if forceFast && !(s.cfg.RespectBattery && power.OnBattery) {
 		nextInterval = time.Duration(s.cfg.SampleIntervalSec) * time.Second
 	}
 	s.setSampleInterval(nextInterval)

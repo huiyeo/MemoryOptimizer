@@ -18,7 +18,7 @@ func TestSmartGuardDesiredTierBoundaries(t *testing.T) {
 		TotalBytes: 64 * testGB,
 		AvailBytes: 15 * testGB,
 		LoadPct:    76,
-	}, false); ok {
+	}, EvalContext{}); ok {
 		t.Fatalf("64GB at 76%% unexpectedly triggered tier %s", tier)
 	}
 
@@ -27,7 +27,7 @@ func TestSmartGuardDesiredTierBoundaries(t *testing.T) {
 		TotalBytes: 16 * testGB,
 		AvailBytes: 3584 * testMB,
 		LoadPct:    78,
-	}, false); !ok || tier != TierLight {
+	}, EvalContext{}); !ok || tier != TierLight {
 		t.Fatalf("got (%s, %v), want (light, true)", tier, ok)
 	}
 
@@ -36,7 +36,7 @@ func TestSmartGuardDesiredTierBoundaries(t *testing.T) {
 		TotalBytes: 16 * testGB,
 		AvailBytes: 1200 * testMB,
 		LoadPct:    80,
-	}, false); !ok || tier != TierBalanced {
+	}, EvalContext{}); !ok || tier != TierBalanced {
 		t.Fatalf("got (%s, %v), want (balanced, true)", tier, ok)
 	}
 
@@ -45,7 +45,7 @@ func TestSmartGuardDesiredTierBoundaries(t *testing.T) {
 		TotalBytes: 16 * testGB,
 		AvailBytes: 800 * testMB,
 		LoadPct:    94,
-	}, false); !ok || tier != TierAggressive {
+	}, EvalContext{}); !ok || tier != TierAggressive {
 		t.Fatalf("got (%s, %v), want (aggressive, true)", tier, ok)
 	}
 
@@ -54,14 +54,14 @@ func TestSmartGuardDesiredTierBoundaries(t *testing.T) {
 		TotalBytes: 16 * testGB,
 		AvailBytes: 1800 * testMB,
 		LoadPct:    87,
-	}, true); ok {
+	}, EvalContext{Fullscreen: true}); ok {
 		t.Fatalf("fullscreen must suppress TierBalanced")
 	}
 	if tier, ok := guard.DesiredTier(MemorySnapshot{
 		TotalBytes: 16 * testGB,
 		AvailBytes: 800 * testMB,
 		LoadPct:    94,
-	}, true); !ok || tier != TierLight {
+	}, EvalContext{Fullscreen: true}); !ok || tier != TierLight {
 		t.Fatalf("fullscreen emergency got (%s, %v), want (light, true)", tier, ok)
 	}
 
@@ -73,7 +73,7 @@ func TestSmartGuardDesiredTierBoundaries(t *testing.T) {
 		CommitTotalBytes: 19 * testGB,
 		CommitLimitBytes: 20 * testGB,
 		CommitPct:        95,
-	}, false); ok {
+	}, EvalContext{}); ok {
 		t.Fatalf("high commit pressure with healthy RAM must not trigger cleanup tier, got %s", tier)
 	}
 	// Moderate commit pressure must not escalate a physical TierLight snapshot to TierBalanced.
@@ -84,7 +84,7 @@ func TestSmartGuardDesiredTierBoundaries(t *testing.T) {
 		CommitTotalBytes: 17 * testGB,
 		CommitLimitBytes: 20 * testGB,
 		CommitPct:        85,
-	}, false); !ok || tier != TierLight {
+	}, EvalContext{}); !ok || tier != TierLight {
 		t.Fatalf("moderate commit pressure must not escalate TierLight, got (%s, %v)", tier, ok)
 	}
 }
@@ -155,22 +155,22 @@ func TestSmartGuardSustainedSamplesAndSpikeRejection(t *testing.T) {
 	normal := MemorySnapshot{TotalBytes: 16 * testGB, AvailBytes: 8 * testGB, LoadPct: 50}
 
 	// 2 spikes followed by normal must reset sustain counter.
-	if _, ok := guard.Evaluate(t0, high, false); ok {
+	if _, ok := guard.Evaluate(t0, high, EvalContext{}); ok {
 		t.Fatalf("sample 1 should not trigger")
 	}
-	if _, ok := guard.Evaluate(t0.Add(5*time.Second), high, false); ok {
+	if _, ok := guard.Evaluate(t0.Add(5*time.Second), high, EvalContext{}); ok {
 		t.Fatalf("sample 2 should not trigger")
 	}
-	if _, ok := guard.Evaluate(t0.Add(10*time.Second), normal, false); ok {
+	if _, ok := guard.Evaluate(t0.Add(10*time.Second), normal, EvalContext{}); ok {
 		t.Fatalf("normal sample should not trigger")
 	}
-	if _, ok := guard.Evaluate(t0.Add(15*time.Second), high, false); ok {
+	if _, ok := guard.Evaluate(t0.Add(15*time.Second), high, EvalContext{}); ok {
 		t.Fatalf("counter should have reset after normal sample")
 	}
-	if _, ok := guard.Evaluate(t0.Add(20*time.Second), high, false); ok {
+	if _, ok := guard.Evaluate(t0.Add(20*time.Second), high, EvalContext{}); ok {
 		t.Fatalf("sample 2 after reset should not trigger")
 	}
-	tier, ok := guard.Evaluate(t0.Add(25*time.Second), high, false)
+	tier, ok := guard.Evaluate(t0.Add(25*time.Second), high, EvalContext{})
 	if !ok || tier != TierLight {
 		t.Fatalf("sample 3 got (%s, %v), want (light, true)", tier, ok)
 	}
@@ -193,32 +193,32 @@ func TestSmartGuardCooldownAndExponentialBackoff(t *testing.T) {
 
 	// First low-yield auto run -> 5m * 3 = 15m cooldown.
 	guard.RecordResult(now, lowYieldRes)
-	if _, ok := guard.Evaluate(now.Add(14*time.Minute), high, false); ok {
+	if _, ok := guard.Evaluate(now.Add(14*time.Minute), high, EvalContext{}); ok {
 		t.Fatalf("expected 15m backoff cooldown at +14m")
 	}
-	if tier, ok := guard.Evaluate(now.Add(15*time.Minute), high, false); !ok || tier != TierLight {
+	if tier, ok := guard.Evaluate(now.Add(15*time.Minute), high, EvalContext{}); !ok || tier != TierLight {
 		t.Fatalf("expected trigger after 15m backoff, got (%s, %v)", tier, ok)
 	}
 
 	// Second consecutive low-yield auto run -> 5m * 6 = 30m (capped at MaxBackoffSec).
 	t2 := now.Add(15 * time.Minute)
 	guard.RecordResult(t2, lowYieldRes)
-	if _, ok := guard.Evaluate(t2.Add(29*time.Minute), high, false); ok {
+	if _, ok := guard.Evaluate(t2.Add(29*time.Minute), high, EvalContext{}); ok {
 		t.Fatalf("expected 30m backoff cooldown at +29m")
 	}
-	if _, ok := guard.Evaluate(t2.Add(30*time.Minute), high, false); !ok {
+	if _, ok := guard.Evaluate(t2.Add(30*time.Minute), high, EvalContext{}); !ok {
 		t.Fatalf("expected trigger after 30m backoff")
 	}
 
 	// Load dropping below ResetLoadPct (< 70%) resets backoffLevel:
 	// verify via Evaluate that a subsequent low-yield auto run uses 15m (level 1), not 30m (level 2).
 	t3 := t2.Add(30 * time.Minute)
-	guard.Evaluate(t3, MemorySnapshot{TotalBytes: 16 * testGB, AvailBytes: 10 * testGB, LoadPct: 60}, false)
+	guard.Evaluate(t3, MemorySnapshot{TotalBytes: 16 * testGB, AvailBytes: 10 * testGB, LoadPct: 60}, EvalContext{})
 	guard.RecordResult(t3, lowYieldRes)
-	if _, ok := guard.Evaluate(t3.Add(14*time.Minute), high, false); ok {
+	if _, ok := guard.Evaluate(t3.Add(14*time.Minute), high, EvalContext{}); ok {
 		t.Fatalf("expected 15m level-1 backoff after reset, not immediate")
 	}
-	if _, ok := guard.Evaluate(t3.Add(15*time.Minute), high, false); !ok {
+	if _, ok := guard.Evaluate(t3.Add(15*time.Minute), high, EvalContext{}); !ok {
 		t.Fatalf("expected trigger at 15m (level-1 backoff), confirming backoff reset")
 	}
 
@@ -227,17 +227,17 @@ func TestSmartGuardCooldownAndExponentialBackoff(t *testing.T) {
 	tManual := t3.Add(15 * time.Minute)
 	guard.RecordResult(tManual, lowYieldRes) // escalates level if not reset
 	guard.RecordResult(tManual.Add(time.Minute), OptimizeResult{Tier: TierBalanced, Trigger: TriggerManual})
-	if _, ok := guard.Evaluate(tManual.Add(5*time.Minute), high, false); ok {
+	if _, ok := guard.Evaluate(tManual.Add(5*time.Minute), high, EvalContext{}); ok {
 		t.Fatalf("expected 5m manual cooldown")
 	}
-	if _, ok := guard.Evaluate(tManual.Add(6*time.Minute), high, false); !ok {
+	if _, ok := guard.Evaluate(tManual.Add(6*time.Minute), high, EvalContext{}); !ok {
 		t.Fatalf("expected trigger after 5m manual cooldown")
 	}
 	guard.RecordResult(tManual.Add(6*time.Minute), lowYieldRes)
-	if _, ok := guard.Evaluate(tManual.Add(20*time.Minute), high, false); ok {
+	if _, ok := guard.Evaluate(tManual.Add(20*time.Minute), high, EvalContext{}); ok {
 		t.Fatalf("expected 15m level-1 backoff after manual reset")
 	}
-	if _, ok := guard.Evaluate(tManual.Add(21*time.Minute), high, false); !ok {
+	if _, ok := guard.Evaluate(tManual.Add(21*time.Minute), high, EvalContext{}); !ok {
 		t.Fatalf("expected trigger at 15m after manual reset")
 	}
 
@@ -250,10 +250,10 @@ func TestSmartGuardCooldownAndExponentialBackoff(t *testing.T) {
 		After:      MemorySnapshot{LoadPct: 75},
 		FreedBytes: 2 * testGB,
 	})
-	if _, ok := guard.Evaluate(t4.Add(9*time.Minute), high, false); ok {
+	if _, ok := guard.Evaluate(t4.Add(9*time.Minute), high, EvalContext{}); ok {
 		t.Fatalf("expected 10m aggressive cooldown")
 	}
-	if _, ok := guard.Evaluate(t4.Add(10*time.Minute), high, false); !ok {
+	if _, ok := guard.Evaluate(t4.Add(10*time.Minute), high, EvalContext{}); !ok {
 		t.Fatalf("expected trigger after 10m aggressive cooldown")
 	}
 }
@@ -320,7 +320,7 @@ func TestSmartGuardRecordAssessmentFeedbackAndTierCap(t *testing.T) {
 	if tip := guard.FormatTooltip(emergency); !strings.Contains(tip, "有害") {
 		t.Fatalf("tooltip = %q, want verdict label 有害", tip)
 	}
-	if tier, ok := guard.Evaluate(t0.Add(6*time.Minute), emergency, false); !ok || tier != TierAggressive {
+	if tier, ok := guard.Evaluate(t0.Add(6*time.Minute), emergency, EvalContext{}); !ok || tier != TierAggressive {
 		t.Fatalf("manual harmful assessment must not cap tier or extend cooldown, got (%s, %v)", tier, ok)
 	}
 
@@ -328,10 +328,10 @@ func TestSmartGuardRecordAssessmentFeedbackAndTierCap(t *testing.T) {
 	autoAgg := OptimizeResult{Tier: TierAggressive, Trigger: TriggerAuto, Before: emergency, After: normal, FreedBytes: 1 * testGB}
 	guard.RecordResult(t0.Add(6*time.Minute), autoAgg)
 	guard.RecordAssessment(t0.Add(7*time.Minute), autoAgg, EffectAssessment{Verdict: EffectHarmful})
-	if _, ok := guard.Evaluate(t0.Add(30*time.Minute), emergency, false); ok {
+	if _, ok := guard.Evaluate(t0.Add(30*time.Minute), emergency, EvalContext{}); ok {
 		t.Fatalf("expected extended backoff cooldown after harmful auto aggressive run")
 	}
-	tier, ok := guard.Evaluate(t0.Add(37*time.Minute), emergency, false)
+	tier, ok := guard.Evaluate(t0.Add(37*time.Minute), emergency, EvalContext{})
 	if !ok || tier != TierBalanced {
 		t.Fatalf("after harmful aggressive, got (%s, %v), want capped (balanced, true)", tier, ok)
 	}
@@ -340,25 +340,25 @@ func TestSmartGuardRecordAssessmentFeedbackAndTierCap(t *testing.T) {
 	autoBal := OptimizeResult{Tier: TierBalanced, Trigger: TriggerAuto, Before: emergency, After: normal, FreedBytes: 512 * testMB}
 	guard.RecordResult(t0.Add(37*time.Minute), autoBal)
 	guard.RecordAssessment(t0.Add(38*time.Minute), autoBal, EffectAssessment{Verdict: EffectUseful})
-	if tier, ok := guard.Evaluate(t0.Add(43*time.Minute), emergency, false); !ok || tier != TierAggressive {
+	if tier, ok := guard.Evaluate(t0.Add(43*time.Minute), emergency, EvalContext{}); !ok || tier != TierAggressive {
 		t.Fatalf("after useful run at cap, got (%s, %v), want restored (aggressive, true)", tier, ok)
 	}
 
 	// Rebounded extends cooldown without lowering tierCap.
 	guard.RecordResult(t0.Add(43*time.Minute), autoAgg)
 	guard.RecordAssessment(t0.Add(44*time.Minute), autoAgg, EffectAssessment{Verdict: EffectRebounded})
-	if _, ok := guard.Evaluate(t0.Add(70*time.Minute), emergency, false); ok {
+	if _, ok := guard.Evaluate(t0.Add(70*time.Minute), emergency, EvalContext{}); ok {
 		t.Fatalf("expected extended backoff cooldown after rebounded auto run")
 	}
-	if tier, ok := guard.Evaluate(t0.Add(74*time.Minute), emergency, false); !ok || tier != TierAggressive {
+	if tier, ok := guard.Evaluate(t0.Add(74*time.Minute), emergency, EvalContext{}); !ok || tier != TierAggressive {
 		t.Fatalf("rebounded must not cap tier, got (%s, %v)", tier, ok)
 	}
 
 	// Harmful again, then load drops below ResetLoadPct -> tierCap resets to TierAggressive.
 	guard.RecordResult(t0.Add(74*time.Minute), autoAgg)
 	guard.RecordAssessment(t0.Add(75*time.Minute), autoAgg, EffectAssessment{Verdict: EffectHarmful})
-	guard.Evaluate(t0.Add(110*time.Minute), normal, false)
-	if tier, ok := guard.Evaluate(t0.Add(111*time.Minute), emergency, false); !ok || tier != TierAggressive {
+	guard.Evaluate(t0.Add(110*time.Minute), normal, EvalContext{})
+	if tier, ok := guard.Evaluate(t0.Add(111*time.Minute), emergency, EvalContext{}); !ok || tier != TierAggressive {
 		t.Fatalf("after load reset, got (%s, %v), want reset (aggressive, true)", tier, ok)
 	}
 }
@@ -378,18 +378,18 @@ func TestSmartGuardScaledThresholds(t *testing.T) {
 	if th64.lightMaxAvailMB != 8192 {
 		t.Fatalf("64GB lightMaxAvailMB = %d, want 8192", th64.lightMaxAvailMB)
 	}
-	if _, ok := guard.DesiredTier(MemorySnapshot{TotalBytes: 64 * testGB, AvailBytes: 15 * testGB, LoadPct: 76}, false); ok {
+	if _, ok := guard.DesiredTier(MemorySnapshot{TotalBytes: 64 * testGB, AvailBytes: 15 * testGB, LoadPct: 76}, EvalContext{}); ok {
 		t.Fatalf("64GB @ 15GB avail must not trigger")
 	}
-	if tier, ok := guard.DesiredTier(MemorySnapshot{TotalBytes: 64 * testGB, AvailBytes: 7 * testGB, LoadPct: 76}, false); !ok || tier != TierLight {
+	if tier, ok := guard.DesiredTier(MemorySnapshot{TotalBytes: 64 * testGB, AvailBytes: 7 * testGB, LoadPct: 76}, EvalContext{}); !ok || tier != TierLight {
 		t.Fatalf("64GB @ 7GB avail got (%s, %v), want (light, true)", tier, ok)
 	}
 
 	// 8 GB -> scale ~0.707, BalancedFloorAvailMB ~1086.
-	if tier, ok := guard.DesiredTier(MemorySnapshot{TotalBytes: 8 * testGB, AvailBytes: 1200 * testMB, LoadPct: 80}, false); !ok || tier != TierLight {
+	if tier, ok := guard.DesiredTier(MemorySnapshot{TotalBytes: 8 * testGB, AvailBytes: 1200 * testMB, LoadPct: 80}, EvalContext{}); !ok || tier != TierLight {
 		t.Fatalf("8GB auto @ 1200MB got (%s, %v), want (light, true)", tier, ok)
 	}
-	if tier, ok := guard.DesiredTier(MemorySnapshot{TotalBytes: 8 * testGB, AvailBytes: 1000 * testMB, LoadPct: 80}, false); !ok || tier != TierBalanced {
+	if tier, ok := guard.DesiredTier(MemorySnapshot{TotalBytes: 8 * testGB, AvailBytes: 1000 * testMB, LoadPct: 80}, EvalContext{}); !ok || tier != TierBalanced {
 		t.Fatalf("8GB auto @ 1000MB got (%s, %v), want (balanced, true)", tier, ok)
 	}
 
@@ -397,7 +397,7 @@ func TestSmartGuardScaledThresholds(t *testing.T) {
 	fixedCfg := DefaultConfig()
 	fixedCfg.ThresholdMode = thresholdModeFixed
 	fixedGuard := NewSmartGuard(fixedCfg)
-	if tier, ok := fixedGuard.DesiredTier(MemorySnapshot{TotalBytes: 8 * testGB, AvailBytes: 1200 * testMB, LoadPct: 80}, false); !ok || tier != TierBalanced {
+	if tier, ok := fixedGuard.DesiredTier(MemorySnapshot{TotalBytes: 8 * testGB, AvailBytes: 1200 * testMB, LoadPct: 80}, EvalContext{}); !ok || tier != TierBalanced {
 		t.Fatalf("8GB fixed @ 1200MB got (%s, %v), want (balanced, true)", tier, ok)
 	}
 
@@ -464,7 +464,7 @@ func TestSmartGuardTrendPredictionTriggersEarlier(t *testing.T) {
 			UsedBytes:  total - avail,
 			LoadPct:    computePercent(total-avail, total),
 		}
-		tier, ok := guard.Evaluate(t0.Add(time.Duration(i*5)*time.Second), snap, false)
+		tier, ok := guard.Evaluate(t0.Add(time.Duration(i*5)*time.Second), snap, EvalContext{})
 		if ok {
 			if tier != TierLight {
 				t.Fatalf("trend trigger tier = %s, want light", tier)
@@ -481,7 +481,7 @@ func TestSmartGuardTrendPredictionTriggersEarlier(t *testing.T) {
 	guardFlat := NewSmartGuard(cfg)
 	flatSnap := MemorySnapshot{TotalBytes: 16 * testGB, AvailBytes: 4500 * testMB, UsedBytes: 16*testGB - 4500*testMB, LoadPct: 72}
 	for i := 0; i < 8; i++ {
-		if _, ok := guardFlat.Evaluate(t0.Add(time.Duration(i*5)*time.Second), flatSnap, false); ok {
+		if _, ok := guardFlat.Evaluate(t0.Add(time.Duration(i*5)*time.Second), flatSnap, EvalContext{}); ok {
 			t.Fatalf("steady snapshot below threshold must not trigger at i=%d", i)
 		}
 	}
@@ -500,26 +500,80 @@ func TestSmartGuardNextSampleInterval(t *testing.T) {
 
 	// Low load -> idle interval.
 	low := MemorySnapshot{TotalBytes: 16 * testGB, AvailBytes: 10 * testGB, LoadPct: 40}
-	if got := guard.NextSampleInterval(low); got != idle {
+	if got := guard.NextSampleInterval(low, PowerState{}); got != idle {
 		t.Fatalf("low load interval = %v, want %v", got, idle)
 	}
 
 	// Within samplingMarginPct (75 - 5 = 70%) -> fast interval.
 	near := MemorySnapshot{TotalBytes: 16 * testGB, AvailBytes: 5 * testGB, LoadPct: 70}
-	if got := guard.NextSampleInterval(near); got != fast {
+	if got := guard.NextSampleInterval(near, PowerState{}); got != fast {
 		t.Fatalf("near-threshold interval = %v, want %v", got, fast)
 	}
 
 	// Active sustain counter -> fast interval even if snapshot drops briefly.
 	guard.sustainCount = 1
-	if got := guard.NextSampleInterval(low); got != fast {
+	if got := guard.NextSampleInterval(low, PowerState{}); got != fast {
 		t.Fatalf("sustain active interval = %v, want %v", got, fast)
 	}
 	guard.sustainCount = 0
 
 	// Active commit alert level -> fast interval.
 	guard.lastCommitLevel = CommitWarn
-	if got := guard.NextSampleInterval(low); got != fast {
+	if got := guard.NextSampleInterval(low, PowerState{}); got != fast {
 		t.Fatalf("commit warn interval = %v, want %v", got, fast)
+	}
+}
+
+func TestSmartGuardPowerAwareness(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.SustainSamples = 1
+	cfg.RespectBattery = true
+	guard := NewSmartGuard(cfg)
+
+	t0 := time.Date(2026, 12, 19, 16, 0, 0, 0, time.UTC)
+	bal := MemorySnapshot{TotalBytes: 16 * testGB, AvailBytes: 1800 * testMB, LoadPct: 87}
+	emg := MemorySnapshot{TotalBytes: 16 * testGB, AvailBytes: 800 * testMB, LoadPct: 94}
+
+	// OnBattery forces idle polling interval even near threshold.
+	if got := guard.NextSampleInterval(bal, PowerState{OnBattery: true}); got != 30*time.Second {
+		t.Fatalf("on-battery sample interval = %v, want 30s", got)
+	}
+
+	// Battery Saver suppresses Balanced and downgrades emergency to TierLight.
+	if _, ok := guard.DesiredTier(bal, EvalContext{Power: PowerState{Saver: true}}); ok {
+		t.Fatalf("battery saver must suppress TierBalanced")
+	}
+	if tier, ok := guard.DesiredTier(emg, EvalContext{Power: PowerState{Saver: true}}); !ok || tier != TierLight {
+		t.Fatalf("battery saver emergency got (%s, %v), want (light, true)", tier, ok)
+	}
+
+	// OnBattery doubles base cooldown (5m -> 10m; aggressive 10m -> 20m).
+	guard.Evaluate(t0, bal, EvalContext{Power: PowerState{OnBattery: true}})
+	guard.RecordResult(t0, OptimizeResult{Tier: TierLight, Trigger: TriggerAuto, Before: bal, After: bal, FreedBytes: 128 * testMB})
+	if _, ok := guard.Evaluate(t0.Add(9*time.Minute), bal, EvalContext{Power: PowerState{OnBattery: true}}); ok {
+		t.Fatalf("expected 10m doubled cooldown on battery")
+	}
+	if _, ok := guard.Evaluate(t0.Add(10*time.Minute), bal, EvalContext{Power: PowerState{OnBattery: true}}); !ok {
+		t.Fatalf("expected trigger after 10m battery cooldown")
+	}
+
+	tAgg := t0.Add(15 * time.Minute)
+	guard.RecordResult(tAgg, OptimizeResult{Tier: TierAggressive, Trigger: TriggerAuto, Before: emg, After: bal, FreedBytes: 1 * testGB})
+	if _, ok := guard.Evaluate(tAgg.Add(19*time.Minute), bal, EvalContext{Power: PowerState{OnBattery: true}}); ok {
+		t.Fatalf("expected 20m doubled aggressive cooldown on battery")
+	}
+	if _, ok := guard.Evaluate(tAgg.Add(20*time.Minute), bal, EvalContext{Power: PowerState{OnBattery: true}}); !ok {
+		t.Fatalf("expected trigger after 20m battery aggressive cooldown")
+	}
+
+	// RespectBattery=false disables all battery/saver restrictions.
+	noBatCfg := DefaultConfig()
+	noBatCfg.RespectBattery = false
+	noBatGuard := NewSmartGuard(noBatCfg)
+	if got := noBatGuard.NextSampleInterval(bal, PowerState{OnBattery: true}); got != 5*time.Second {
+		t.Fatalf("RespectBattery=false sample interval = %v, want 5s", got)
+	}
+	if tier, ok := noBatGuard.DesiredTier(emg, EvalContext{Power: PowerState{Saver: true}}); !ok || tier != TierAggressive {
+		t.Fatalf("RespectBattery=false saver emergency got (%s, %v), want (aggressive, true)", tier, ok)
 	}
 }

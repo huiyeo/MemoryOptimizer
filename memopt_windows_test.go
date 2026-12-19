@@ -42,6 +42,7 @@ func TestSystemDiskSafeGuardRespectsDisabledThreshold(t *testing.T) {
 	// Smoke-test live Win32 probes (read-only, no system mutation).
 	_ = isSystemDiskSafeForFlush(2048, 5)
 	_ = isFullscreenOrBusy()
+	_ = getPowerState()
 	stats := queryMemoryListStats()
 	if stats.Valid && stats.FreeBytes == 0 && stats.StandbyBytes == 0 {
 		t.Fatalf("unexpected all-zero valid kernel memory list stats: %+v", stats)

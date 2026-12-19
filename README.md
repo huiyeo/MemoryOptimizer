@@ -71,7 +71,11 @@
 {
   "smart_enabled": true,
   "sample_interval_sec": 5,
+  "idle_sample_interval_sec": 30,
   "sustain_samples": 3,
+  "trend_window_samples": 6,
+  "trend_horizon_sec": 30,
+  "threshold_mode": "auto",
   "light_load_pct": 75,
   "light_max_avail_mb": 4096,
   "balanced_load_pct": 85,
@@ -104,13 +108,14 @@
   "min_working_set_mb": 16,
   "trim_workers": 8,
   "respect_fullscreen": true,
+  "respect_battery": true,
   "protected_processes": []
 }
 ```
 
 ### 关键配置项说明
 
-- **SmartGuard 触发阈值**：每 `sample_interval_sec`（默认 5 秒）采样一次，需连续 `sustain_samples`（默认 3 次）满足物理内存压力条件才触发：
+- **SmartGuard 触发阈值**：在快档 `sample_interval_sec`（默认 5 秒）与慢档 `idle_sample_interval_sec`（默认 30 秒）间`自适应采样`，并监听系统低内存事件唤醒；`threshold_mode` 默认为 `auto`，将下列以 16 GB 为基准的 MB 阈值按 `sqrt(内存总量 / 16 GiB)` 缩放（倍率限制 `0.5`–`2.5`，设为 `fixed` 可固定使用原始 MB 值），配合 `trend_window_samples`（默认 6）与 `trend_horizon_sec`（默认 30 秒）做`趋势预测`，需连续 `sustain_samples`（默认 3 次）满足物理内存压力条件才触发：
   - 轻度档：占用率 $\ge 75\%$ 且可用内存 $< 4096\text{ MB}$
   - 均衡档：占用率 $\ge 85\%$ 且可用内存 $< 2048\text{ MB}$，或可用内存低于兜底线 $1536\text{ MB}$
   - 强力档：占用率 $\ge 92\%$ 且可用内存 $< 1024\text{ MB}$
@@ -118,7 +123,7 @@
 - **磁盘保护（`min_disk_free_mb` / `min_disk_free_pct`）**：执行 `FlushModifiedList` 前检查系统盘剩余空间，低于 `2048 MB` 或 `5%` 时自动跳过刷脏页，避免 SSD 写满时加剧写放大或卡顿；两项均设为 `0` 可关闭保护。
 - **ThrashingGuard 防抖动**：常规冷却 `cooldown_sec`（300 秒），强力档冷却 `aggressive_cooldown_sec`（600 秒）；若连续出现低收益（释放不足 `low_yield_min_freed_mb` 且占用降幅不足 `low_yield_min_drop_pct`），冷却时间将指数退避至最高 `max_backoff_sec`（1800 秒），直到物理内存占用回落到 `reset_load_pct`（70%）以下。
 - **效果评估与优化历史**：托盘模式下每次优化完成后等待 `rebound_window_sec`（默认 60 秒）复测，根据回弹率（`rebound_pct`，默认 80%）与额外硬缺页读回量（`harmful_refault_pct`，默认 50%）给出有效 / 回弹 / 有害结论并回馈退避与自动档位上限；历史记录保存在配置目录旁的 `history.jsonl`（上限 `history_max_entries`，默认 2000），托盘右键菜单顶部展示当日汇总。
-- **全屏避让 (`respect_fullscreen`)**：开启时，结合 `SHQueryUserNotificationState` 与无边框全屏窗口检测，在全屏游戏、播放器或演示状态下抑制常规自动优化；仅当达到强力档紧急阈值时降级为轻度档执行，兼顾流畅度。
+- **全屏与电源避让 (`respect_fullscreen` / `respect_battery`)**：开启时，结合 `SHQueryUserNotificationState` 与无边框全屏窗口检测，在全屏游戏、播放器或演示状态下抑制常规自动优化，仅当达到强力档紧急阈值时降级为轻度档执行；用电池时冷却时间翻倍且采样保持慢档，省电模式下与全屏避让一致。
 - **进程保护与裁剪参数**：`min_working_set_mb` 跳过工作集小于 16 MB 的小进程；`idle_trim_min_sec`（默认 600 秒，`0` 关闭）让后台自动优化仅裁剪足够闲置的进程；`trim_workers` 控制并发裁剪协程数；可在 `protected_processes` 中追加需要保护的进程名（如 `["obs64.exe", "javaw.exe"]`）。
 
 ---
