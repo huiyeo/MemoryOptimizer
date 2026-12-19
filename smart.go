@@ -8,17 +8,22 @@ import (
 
 // SmartGuard implements sustained pressure evaluation and ThrashingGuard backoff.
 type SmartGuard struct {
-	cfg           Config
-	sustainCount  int
-	cooldownUntil time.Time
-	backoffLevel  int
-	lastResult    *OptimizeResult
-	lastRunAt     time.Time
+	cfg            Config
+	sustainCount   int
+	cooldownUntil  time.Time
+	backoffLevel   int
+	tierCap        CleanupTier
+	lastResult     *OptimizeResult
+	lastAssessment *EffectAssessment
+	lastRunAt      time.Time
 }
 
 // NewSmartGuard constructs a SmartGuard using normalized configuration.
 func NewSmartGuard(cfg Config) *SmartGuard {
-	return &SmartGuard{cfg: cfg.Normalize()}
+	return &SmartGuard{
+		cfg:     cfg.Normalize(),
+		tierCap: TierAggressive,
+	}
 }
 
 // UpdateConfig replaces the active configuration.
@@ -71,6 +76,7 @@ func (g *SmartGuard) Evaluate(now time.Time, snap MemorySnapshot, fullscreen boo
 	commitHealthy := snap.CommitLimitBytes == 0 || snap.CommitPct < g.cfg.CommitBalancedPct
 	if snap.TotalBytes > 0 && snap.LoadPct < g.cfg.ResetLoadPct && commitHealthy {
 		g.backoffLevel = 0
+		g.tierCap = TierAggressive
 	}
 
 	if !g.cooldownUntil.IsZero() && now.Before(g.cooldownUntil) {
@@ -90,13 +96,49 @@ func (g *SmartGuard) Evaluate(now time.Time, snap MemorySnapshot, fullscreen boo
 	}
 
 	g.sustainCount = 0
+	if tier > g.tierCap {
+		tier = g.tierCap
+	}
 	return tier, true
+}
+
+func (g *SmartGuard) backoffCooldownSec(tier CleanupTier, level int) int {
+	baseCooldown := g.cfg.CooldownSec
+	if tier == TierAggressive {
+		baseCooldown = g.cfg.AggressiveCooldownSec
+	}
+	mult := 1
+	if level == 1 {
+		mult = 3
+	} else if level >= 2 {
+		mult = 6
+	}
+	cooldownSec := baseCooldown * mult
+	if cooldownSec > g.cfg.MaxBackoffSec {
+		cooldownSec = g.cfg.MaxBackoffSec
+	}
+	return cooldownSec
+}
+
+func stepDownTier(tier CleanupTier) CleanupTier {
+	if tier > TierLight {
+		return tier - 1
+	}
+	return TierLight
+}
+
+func stepUpTier(tier CleanupTier) CleanupTier {
+	if tier < TierAggressive {
+		return tier + 1
+	}
+	return TierAggressive
 }
 
 // RecordResult updates cooldown and low-yield exponential backoff after an optimization run.
 func (g *SmartGuard) RecordResult(now time.Time, res OptimizeResult) {
 	copied := res
 	g.lastResult = &copied
+	g.lastAssessment = nil
 	g.lastRunAt = now
 	g.sustainCount = 0
 
@@ -104,11 +146,6 @@ func (g *SmartGuard) RecordResult(now time.Time, res OptimizeResult) {
 		g.backoffLevel = 0
 		g.cooldownUntil = now.Add(time.Duration(g.cfg.CooldownSec) * time.Second)
 		return
-	}
-
-	baseCooldown := g.cfg.CooldownSec
-	if res.Tier == TierAggressive {
-		baseCooldown = g.cfg.AggressiveCooldownSec
 	}
 
 	freedMB := uint64(0)
@@ -121,22 +158,48 @@ func (g *SmartGuard) RecordResult(now time.Time, res OptimizeResult) {
 	}
 
 	lowYield := freedMB < g.cfg.LowYieldMinFreedMB && dropPct < g.cfg.LowYieldMinDropPct
-	cooldownSec := baseCooldown
 	if lowYield {
 		g.backoffLevel++
-		mult := 3
-		if g.backoffLevel >= 2 {
-			mult = 6
-		}
-		cooldownSec = baseCooldown * mult
-		if cooldownSec > g.cfg.MaxBackoffSec {
-			cooldownSec = g.cfg.MaxBackoffSec
-		}
 	} else {
 		g.backoffLevel = 0
 	}
 
+	cooldownSec := g.backoffCooldownSec(res.Tier, g.backoffLevel)
 	g.cooldownUntil = now.Add(time.Duration(cooldownSec) * time.Second)
+}
+
+// RecordAssessment feeds the delayed EffectAssessment back into ThrashingGuard.
+// Only TriggerAuto assessments adjust backoff and tierCap.
+func (g *SmartGuard) RecordAssessment(now time.Time, res OptimizeResult, a EffectAssessment) {
+	copied := a
+	g.lastAssessment = &copied
+
+	if res.Trigger != TriggerAuto {
+		return
+	}
+
+	switch a.Verdict {
+	case EffectRebounded:
+		g.backoffLevel++
+		until := now.Add(time.Duration(g.backoffCooldownSec(res.Tier, g.backoffLevel)) * time.Second)
+		if until.After(g.cooldownUntil) {
+			g.cooldownUntil = until
+		}
+	case EffectHarmful:
+		g.backoffLevel++
+		until := now.Add(time.Duration(g.backoffCooldownSec(res.Tier, g.backoffLevel)) * time.Second)
+		if until.After(g.cooldownUntil) {
+			g.cooldownUntil = until
+		}
+		if next := stepDownTier(res.Tier); next < g.tierCap {
+			g.tierCap = next
+		}
+	case EffectUseful:
+		g.backoffLevel = 0
+		if res.Tier == g.tierCap && g.tierCap < TierAggressive {
+			g.tierCap = stepUpTier(g.tierCap)
+		}
+	}
 }
 
 // FormatTooltip builds a concise tray tooltip within Windows NOTIFYICONDATAW's 128-char limit.
@@ -164,6 +227,11 @@ func (g *SmartGuard) FormatTooltip(snap MemorySnapshot) string {
 			line3 = fmt.Sprintf("上次释放 %s (%s)", formatBytes(uint64(g.lastResult.FreedBytes)), g.lastResult.Tier.Label())
 		} else {
 			line3 = fmt.Sprintf("上次 %s: 较佳状态", g.lastResult.Tier.Label())
+		}
+		if g.lastAssessment != nil {
+			if label := g.lastAssessment.Verdict.Label(); label != "" {
+				line3 += " · " + label
+			}
 		}
 		tip += "\n" + line3
 	}

@@ -28,6 +28,9 @@ type Config struct {
 	LowYieldMinFreedMB    uint64   `json:"low_yield_min_freed_mb"`
 	LowYieldMinDropPct    uint32   `json:"low_yield_min_drop_pct"`
 	ResetLoadPct          uint32   `json:"reset_load_pct"`
+	ReboundWindowSec      int      `json:"rebound_window_sec"`
+	ReboundPct            uint32   `json:"rebound_pct"`
+	HarmfulRefaultPct     uint32   `json:"harmful_refault_pct"`
 	MinWorkingSetMB       uint64   `json:"min_working_set_mb"`
 	TrimWorkers           int      `json:"trim_workers"`
 	RespectFullscreen     bool     `json:"respect_fullscreen"`
@@ -57,6 +60,9 @@ func DefaultConfig() Config {
 		LowYieldMinFreedMB:    64,
 		LowYieldMinDropPct:    2,
 		ResetLoadPct:          70,
+		ReboundWindowSec:      60,
+		ReboundPct:            80,
+		HarmfulRefaultPct:     50,
 		MinWorkingSetMB:       16,
 		TrimWorkers:           8,
 		RespectFullscreen:     true,
@@ -131,6 +137,15 @@ func (c Config) Normalize() Config {
 	}
 	if c.ResetLoadPct == 0 || c.ResetLoadPct > 100 {
 		c.ResetLoadPct = def.ResetLoadPct
+	}
+	if c.ReboundWindowSec < 15 {
+		c.ReboundWindowSec = def.ReboundWindowSec
+	}
+	if c.ReboundPct == 0 || c.ReboundPct > 100 {
+		c.ReboundPct = def.ReboundPct
+	}
+	if c.HarmfulRefaultPct == 0 || c.HarmfulRefaultPct > 1000 {
+		c.HarmfulRefaultPct = def.HarmfulRefaultPct
 	}
 	if c.MinWorkingSetMB == 0 {
 		c.MinWorkingSetMB = def.MinWorkingSetMB

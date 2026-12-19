@@ -13,6 +13,10 @@ type fakeProbe struct {
 	skipped         int
 	diskSafe        *bool
 	memoryListStats *MemoryListStats
+	listsSeq        []MemoryListStats
+	listsIdx        int
+	pagingSeq       []PagingCounters
+	pagingIdx       int
 	events          *[]string
 }
 
@@ -40,9 +44,28 @@ func (f *fakeProbe) asProbe() systemProbe {
 		safe := *f.diskSafe
 		p.canFlushDisk = func() bool { return safe }
 	}
-	if f.memoryListStats != nil {
+	if len(f.listsSeq) > 0 {
+		p.memoryListStats = func() MemoryListStats {
+			if f.listsIdx >= len(f.listsSeq) {
+				return f.listsSeq[len(f.listsSeq)-1]
+			}
+			s := f.listsSeq[f.listsIdx]
+			f.listsIdx++
+			return s
+		}
+	} else if f.memoryListStats != nil {
 		stats := *f.memoryListStats
 		p.memoryListStats = func() MemoryListStats { return stats }
+	}
+	if len(f.pagingSeq) > 0 {
+		p.pagingCounters = func() PagingCounters {
+			if f.pagingIdx >= len(f.pagingSeq) {
+				return f.pagingSeq[len(f.pagingSeq)-1]
+			}
+			c := f.pagingSeq[f.pagingIdx]
+			f.pagingIdx++
+			return c
+		}
 	}
 	return p
 }
@@ -246,5 +269,33 @@ func TestRunMemoryOptimizationDiskGuardSkipsFlushOnManualBalanced(t *testing.T) 
 		if call.infoClass == systemMemoryListInformation && call.value == memoryFlushModifiedList {
 			t.Fatalf("FlushModifiedList must not run when diskSafe is false")
 		}
+	}
+}
+
+func TestRunMemoryOptimizationCapturesPagingAndListStats(t *testing.T) {
+	probe := &fakeProbe{
+		snapshots: []MemorySnapshot{{AvailBytes: 100}, {AvailBytes: 400}},
+		elevated:  false,
+		listsSeq: []MemoryListStats{
+			{Valid: true, StandbyBytes: 1000},
+			{Valid: true, StandbyBytes: 200},
+		},
+		pagingSeq: []PagingCounters{
+			{Valid: true, HardFaultPages: 10, SoftFaults: 20},
+			{Valid: true, HardFaultPages: 14, SoftFaults: 35},
+		},
+	}
+	res := runMemoryOptimization(TierBalanced, TriggerAuto, grantAll, (&recordingSetter{}).set, probe.asProbe())
+	if !res.PagingBefore.Valid || res.PagingBefore.HardFaultPages != 10 {
+		t.Fatalf("PagingBefore = %+v, want Valid hard=10", res.PagingBefore)
+	}
+	if !res.PagingAfter.Valid || res.PagingAfter.HardFaultPages != 14 || res.PagingAfter.SoftFaults != 35 {
+		t.Fatalf("PagingAfter = %+v, want Valid hard=14 soft=35", res.PagingAfter)
+	}
+	if !res.ListsBefore.Valid || res.ListsBefore.StandbyBytes != 1000 {
+		t.Fatalf("ListsBefore = %+v, want Valid standby=1000", res.ListsBefore)
+	}
+	if !res.ListsAfter.Valid || res.ListsAfter.StandbyBytes != 200 {
+		t.Fatalf("ListsAfter = %+v, want Valid standby=200", res.ListsAfter)
 	}
 }

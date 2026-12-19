@@ -258,3 +258,61 @@ func TestSmartGuardTooltipModeFollowsKernelOutcome(t *testing.T) {
 		t.Fatalf("KernelCleaned tooltip = %q, want 深度模式", tipCleaned)
 	}
 }
+
+func TestSmartGuardRecordAssessmentFeedbackAndTierCap(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.SustainSamples = 1
+	guard := NewSmartGuard(cfg)
+	t0 := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	emergency := MemorySnapshot{TotalBytes: 16 * testGB, AvailBytes: 800 * testMB, LoadPct: 94}
+	normal := MemorySnapshot{TotalBytes: 16 * testGB, AvailBytes: 10 * testGB, LoadPct: 50}
+
+	// Manual assessment is displayed in tooltip but must not alter backoff or tierCap.
+	manualRes := OptimizeResult{Tier: TierAggressive, Trigger: TriggerManual, FreedBytes: 512 * testMB}
+	guard.RecordResult(t0, manualRes)
+	guard.RecordAssessment(t0.Add(time.Minute), manualRes, EffectAssessment{Verdict: EffectHarmful})
+	if tip := guard.FormatTooltip(emergency); !strings.Contains(tip, "有害") {
+		t.Fatalf("tooltip = %q, want verdict label 有害", tip)
+	}
+	if tier, ok := guard.Evaluate(t0.Add(6*time.Minute), emergency, false); !ok || tier != TierAggressive {
+		t.Fatalf("manual harmful assessment must not cap tier or extend cooldown, got (%s, %v)", tier, ok)
+	}
+
+	// Auto harmful assessment on TierAggressive caps auto triggers at TierBalanced and backs off.
+	autoAgg := OptimizeResult{Tier: TierAggressive, Trigger: TriggerAuto, Before: emergency, After: normal, FreedBytes: 1 * testGB}
+	guard.RecordResult(t0.Add(6*time.Minute), autoAgg)
+	guard.RecordAssessment(t0.Add(7*time.Minute), autoAgg, EffectAssessment{Verdict: EffectHarmful})
+	if _, ok := guard.Evaluate(t0.Add(30*time.Minute), emergency, false); ok {
+		t.Fatalf("expected extended backoff cooldown after harmful auto aggressive run")
+	}
+	tier, ok := guard.Evaluate(t0.Add(37*time.Minute), emergency, false)
+	if !ok || tier != TierBalanced {
+		t.Fatalf("after harmful aggressive, got (%s, %v), want capped (balanced, true)", tier, ok)
+	}
+
+	// Useful auto run at the current cap steps tierCap back up to TierAggressive.
+	autoBal := OptimizeResult{Tier: TierBalanced, Trigger: TriggerAuto, Before: emergency, After: normal, FreedBytes: 512 * testMB}
+	guard.RecordResult(t0.Add(37*time.Minute), autoBal)
+	guard.RecordAssessment(t0.Add(38*time.Minute), autoBal, EffectAssessment{Verdict: EffectUseful})
+	if tier, ok := guard.Evaluate(t0.Add(43*time.Minute), emergency, false); !ok || tier != TierAggressive {
+		t.Fatalf("after useful run at cap, got (%s, %v), want restored (aggressive, true)", tier, ok)
+	}
+
+	// Rebounded extends cooldown without lowering tierCap.
+	guard.RecordResult(t0.Add(43*time.Minute), autoAgg)
+	guard.RecordAssessment(t0.Add(44*time.Minute), autoAgg, EffectAssessment{Verdict: EffectRebounded})
+	if _, ok := guard.Evaluate(t0.Add(70*time.Minute), emergency, false); ok {
+		t.Fatalf("expected extended backoff cooldown after rebounded auto run")
+	}
+	if tier, ok := guard.Evaluate(t0.Add(74*time.Minute), emergency, false); !ok || tier != TierAggressive {
+		t.Fatalf("rebounded must not cap tier, got (%s, %v)", tier, ok)
+	}
+
+	// Harmful again, then load drops below ResetLoadPct -> tierCap resets to TierAggressive.
+	guard.RecordResult(t0.Add(74*time.Minute), autoAgg)
+	guard.RecordAssessment(t0.Add(75*time.Minute), autoAgg, EffectAssessment{Verdict: EffectHarmful})
+	guard.Evaluate(t0.Add(110*time.Minute), normal, false)
+	if tier, ok := guard.Evaluate(t0.Add(111*time.Minute), emergency, false); !ok || tier != TierAggressive {
+		t.Fatalf("after load reset, got (%s, %v), want reset (aggressive, true)", tier, ok)
+	}
+}

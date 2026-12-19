@@ -68,6 +68,14 @@ type MemoryListStats struct {
 	LowPriorityStandbyBytes uint64
 }
 
+// PagingCounters holds cumulative system paging counters from SystemPerformanceInformation.
+// Counters are 32-bit ULONG values in the kernel and wrap around; deltas must use uint32 arithmetic.
+type PagingCounters struct {
+	Valid          bool
+	HardFaultPages uint32 // PageReadCount
+	SoftFaults     uint32 // TransitionCount
+}
+
 // KernelOutcome is the overall result of the kernel memory cleanup.
 type KernelOutcome uint8
 
@@ -146,6 +154,10 @@ type OptimizeResult struct {
 	Trigger      TriggerSource
 	Kernel       KernelOutcome
 	KernelFails  []KernelFailure
+	PagingBefore PagingCounters
+	PagingAfter  PagingCounters
+	ListsBefore  MemoryListStats
+	ListsAfter   MemoryListStats
 }
 
 // enablePrivileges is the seam tests use to decide which privileges a token holds.
@@ -369,12 +381,21 @@ type systemProbe struct {
 	settle          func()
 	canFlushDisk    func() bool
 	memoryListStats func() MemoryListStats
+	pagingCounters  func() PagingCounters
 }
 
 // runMemoryOptimization orchestrates privilege setup -> CombinePhysicalMemory -> working-set reclamation ->
 // tiered kernel cleanup -> settle.
 func runMemoryOptimization(tier CleanupTier, trigger TriggerSource, privileges enablePrivileges, setInfo setSystemInformation, probe systemProbe) OptimizeResult {
 	before := probe.snapshot()
+	var pagingBefore PagingCounters
+	if probe.pagingCounters != nil {
+		pagingBefore = probe.pagingCounters()
+	}
+	var listsBefore MemoryListStats
+	if probe.memoryListStats != nil {
+		listsBefore = probe.memoryListStats()
+	}
 	elevated := probe.elevated()
 
 	var privFails []KernelFailure
@@ -423,6 +444,14 @@ func runMemoryOptimization(tier CleanupTier, trigger TriggerSource, privileges e
 		probe.settle()
 	}
 	after := probe.snapshot()
+	var pagingAfter PagingCounters
+	if probe.pagingCounters != nil {
+		pagingAfter = probe.pagingCounters()
+	}
+	var listsAfter MemoryListStats
+	if probe.memoryListStats != nil {
+		listsAfter = probe.memoryListStats()
+	}
 	freed := int64(after.AvailBytes) - int64(before.AvailBytes)
 
 	return OptimizeResult{
@@ -436,5 +465,9 @@ func runMemoryOptimization(tier CleanupTier, trigger TriggerSource, privileges e
 		Trigger:      trigger,
 		Kernel:       kernel,
 		KernelFails:  failures,
+		PagingBefore: pagingBefore,
+		PagingAfter:  pagingAfter,
+		ListsBefore:  listsBefore,
+		ListsAfter:   listsAfter,
 	}
 }

@@ -99,3 +99,23 @@ func TestConfigSaveAndReloadRoundTrip(t *testing.T) {
 		t.Fatalf("round-trip mismatch: got=%+v orig=%+v", got, orig)
 	}
 }
+
+func TestConfigEffectAssessmentDefaultsAndNormalize(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	content := `{
+  "rebound_window_sec": 5,
+  "rebound_pct": 150,
+  "harmful_refault_pct": 0
+}`
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig error = %v", err)
+	}
+	if cfg.ReboundWindowSec != 60 || cfg.ReboundPct != 80 || cfg.HarmfulRefaultPct != 50 {
+		t.Fatalf("invalid effect config not normalized: window=%d rebound=%d harmful=%d",
+			cfg.ReboundWindowSec, cfg.ReboundPct, cfg.HarmfulRefaultPct)
+	}
+}

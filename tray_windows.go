@@ -34,7 +34,8 @@ const (
 	wmAppAutoStartUpdated = 0x8013
 	wmLButtonDblClk       = 0x0203
 
-	timerSmartID = 10
+	timerSmartID  = 10
+	timerEffectID = 11
 
 	nimAdd    = 0x00000000
 	nimModify = 0x00000001
@@ -91,24 +92,34 @@ type notifyIconDataW struct {
 	HBalloonIcon      uintptr
 }
 
+type pendingEffect struct {
+	result       OptimizeResult
+	baselineRate float64
+	startedAt    time.Time
+}
+
 type trayAppState struct {
-	hwnd             uintptr
-	hIcon            uintptr
-	mutexHandle      uintptr
-	cfgPath          string
-	cfgModTime       time.Time
-	cfg              Config
-	guard            *SmartGuard
-	elevated         bool
-	taskbarCreated   uint32
-	queue            optimizeQueue
-	toastHwnd        uintptr
-	resultMu         sync.Mutex
-	completedResult  OptimizeResult
-	autoStartMu      sync.Mutex
-	autoStartEnabled bool
-	autoStartBusy    bool
-	autoStartErr     string
+	hwnd               uintptr
+	hIcon              uintptr
+	mutexHandle        uintptr
+	cfgPath            string
+	cfgModTime         time.Time
+	cfg                Config
+	guard              *SmartGuard
+	elevated           bool
+	taskbarCreated     uint32
+	queue              optimizeQueue
+	toastHwnd          uintptr
+	resultMu           sync.Mutex
+	completedResult    OptimizeResult
+	lastPaging         PagingCounters
+	lastPagingAt       time.Time
+	activeBaselineRate float64
+	pendingEffect      *pendingEffect
+	autoStartMu        sync.Mutex
+	autoStartEnabled   bool
+	autoStartBusy      bool
+	autoStartErr       string
 }
 
 var appTray *trayAppState
@@ -200,8 +211,63 @@ func (s *trayAppState) refreshAutoStartAsync() {
 	}()
 }
 
+func (s *trayAppState) computeBaselineFaultRate(now time.Time, cur PagingCounters) float64 {
+	if !s.lastPaging.Valid || !cur.Valid {
+		return -1
+	}
+	elapsed := now.Sub(s.lastPagingAt).Seconds()
+	if elapsed <= 0 {
+		return -1
+	}
+	return float64(pagingDelta(s.lastPaging.HardFaultPages, cur.HardFaultPages)) / elapsed
+}
+
+func (s *trayAppState) finalizePendingEffect(unknown bool) {
+	if s.pendingEffect == nil {
+		return
+	}
+	pe := s.pendingEffect
+	s.pendingEffect = nil
+	if s.hwnd != 0 {
+		procKillTimer.Call(s.hwnd, timerEffectID)
+	}
+	now := time.Now()
+	assessment := EffectAssessment{Verdict: EffectUnknown}
+	snap := MemorySnapshot{}
+	if !unknown {
+		snap = getMemorySnapshot()
+		laterPaging := queryPagingCounters()
+		pageSize := os.Getpagesize()
+		if pageSize <= 0 {
+			pageSize = int(defaultPageSize)
+		}
+		assessment = assessEffect(EffectObservation{
+			Result:            pe.result,
+			BaselineFaultRate: pe.baselineRate,
+			Later:             snap,
+			LaterPaging:       laterPaging,
+			Elapsed:           now.Sub(pe.startedAt),
+			PageSize:          uint64(pageSize),
+		}, s.cfg)
+	}
+	s.guard.RecordAssessment(now, pe.result, assessment)
+	if !unknown && snap.TotalBytes > 0 {
+		s.updateTrayTooltip(snap)
+	}
+}
+
 func (s *trayAppState) launchOptimization(req optimizeRequest) {
 	s.reloadConfigIfChanged()
+	if s.pendingEffect != nil {
+		s.finalizePendingEffect(true)
+	}
+	now := time.Now()
+	curPaging := queryPagingCounters()
+	s.activeBaselineRate = s.computeBaselineFaultRate(now, curPaging)
+	if curPaging.Valid {
+		s.lastPaging = curPaging
+		s.lastPagingAt = now
+	}
 	if req.ShowToast {
 		s.toastHwnd = showToastWindow(false)
 	}
@@ -406,7 +472,16 @@ func trayWndProc(hwnd uintptr, uMsg uint32, wParam, lParam uintptr) uintptr {
 		s.resultMu.Lock()
 		res := s.completedResult
 		s.resultMu.Unlock()
-		s.guard.RecordResult(time.Now(), res)
+		now := time.Now()
+		s.guard.RecordResult(now, res)
+		s.pendingEffect = &pendingEffect{
+			result:       res,
+			baselineRate: s.activeBaselineRate,
+			startedAt:    now,
+		}
+		if s.hwnd != 0 {
+			procSetTimer.Call(s.hwnd, timerEffectID, uintptr(s.cfg.ReboundWindowSec*1000), 0)
+		}
 		s.updateTrayTooltip(res.After)
 		if next := s.queue.FinishCurrent(); next != nil {
 			s.launchOptimization(*next)
@@ -429,17 +504,25 @@ func trayWndProc(hwnd uintptr, uMsg uint32, wParam, lParam uintptr) uintptr {
 	case wmTimer:
 		if wParam == timerSmartID {
 			s.reloadConfigIfChanged()
+			now := time.Now()
 			snap := getMemorySnapshot()
+			if paging := queryPagingCounters(); paging.Valid {
+				s.lastPaging = paging
+				s.lastPagingAt = now
+			}
 			s.updateTrayTooltip(snap)
 			if !s.queue.busy {
-				if tier, trigger := s.guard.Evaluate(time.Now(), snap, isFullscreenOrBusy()); trigger {
+				if tier, trigger := s.guard.Evaluate(now, snap, isFullscreenOrBusy()); trigger {
 					s.startOptimization(tier, TriggerAuto, false, 0)
 				}
 			}
+		} else if wParam == timerEffectID {
+			s.finalizePendingEffect(false)
 		}
 		return 0
 	case wmDestroy:
 		if s != nil {
+			s.finalizePendingEffect(true)
 			procKillTimer.Call(hwnd, timerSmartID)
 			s.removeTrayIcon()
 			destroyToastWindowIfOpen()

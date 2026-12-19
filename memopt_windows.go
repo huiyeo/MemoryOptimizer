@@ -68,6 +68,11 @@ const (
 
 	// settleDelay lets the memory manager finish list transitions before the after-snapshot.
 	settleDelay = 150 * time.Millisecond
+
+	systemPerformanceInformation = 2
+	statusInfoLengthMismatch     = 0xC0000004
+	perfInfoBufferSize           = 1024
+	perfInfoMaxBufferSize        = 4096
 )
 
 type memoryStatusEx struct {
@@ -318,6 +323,32 @@ func queryMemoryListStats() MemoryListStats {
 	}
 }
 
+func queryPagingCounters() PagingCounters {
+	if procNtQuerySystemInformation.Find() != nil {
+		return PagingCounters{}
+	}
+	size := uintptr(perfInfoBufferSize)
+	for attempt := 0; attempt < 2; attempt++ {
+		buf := make([]byte, size)
+		var retLen uint32
+		status, _, _ := procNtQuerySystemInformation.Call(
+			systemPerformanceInformation,
+			uintptr(unsafe.Pointer(&buf[0])),
+			size,
+			uintptr(unsafe.Pointer(&retLen)),
+		)
+		if status == 0 {
+			return parsePagingCounters(buf)
+		}
+		if status == statusInfoLengthMismatch && uintptr(retLen) > size && uintptr(retLen) <= perfInfoMaxBufferSize {
+			size = uintptr(retLen)
+			continue
+		}
+		return PagingCounters{}
+	}
+	return PagingCounters{}
+}
+
 func isSystemDiskSafeForFlush(minFreeMB uint64, minFreePct uint32) bool {
 	if minFreeMB == 0 && minFreePct == 0 {
 		return true
@@ -498,6 +529,7 @@ func liveSystemProbe(cfg Config, overrideForegroundPID uint32) systemProbe {
 			return isSystemDiskSafeForFlush(normCfg.MinDiskFreeMB, normCfg.MinDiskFreePct)
 		},
 		memoryListStats: queryMemoryListStats,
+		pagingCounters:  queryPagingCounters,
 	}
 }
 
