@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+staged_go="$(git diff --cached --name-only --diff-filter=ACM -- '*.go')"
+if [ -z "$staged_go" ]; then
+  exit 0
+fi
+
+unformatted="$(printf '%s\n' "$staged_go" | xargs gofmt -l)"
+if [ -n "$unformatted" ]; then
+  echo "pre-commit: gofmt required:" >&2
+  echo "$unformatted" >&2
+  exit 1
+fi
+
+if printf '%s\n' "$staged_go" | xargs grep -nE '//\s*nolint\b'; then
+  echo "pre-commit: forbidden nolint directive found" >&2
+  exit 1
+fi
+
+go vet ./...
+go test ./...

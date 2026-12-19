@@ -12,17 +12,68 @@ jobs:
   release:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache: false
+
+      - name: 换行符转为 LF，与 gofmt 的要求一致
+        run: |
+          Get-ChildItem -Recurse -Include *.go | ForEach-Object {
+            $text = [System.IO.File]::ReadAllText($_.FullName) -replace "`r`n", "`n"
+            [System.IO.File]::WriteAllText($_.FullName, $text)
+          }
+
+      - name: gofmt
+        run: |
+          $unformatted = gofmt -l .
+          if ($unformatted) {
+            Write-Error "gofmt required: $unformatted"
+            exit 1
+          }
+
+      - name: go vet
+        run: go vet ./...
 
       - name: go test
-        run: go test ./...
+        run: go test -v -count=1 ./...
 
       - name: 构建 Windows amd64 可执行文件（GUI 子系统，双击无控制台窗口）
         run: go build -trimpath -ldflags "-s -w -H=windowsgui" -o MemoryOptimizer.exe .
+
+      - name: Windows 端到端冒烟测试（--once）
+        run: |
+          $smokeAppData = Join-Path $env:RUNNER_TEMP "smoke-appdata"
+          New-Item -ItemType Directory -Force $smokeAppData | Out-Null
+          $env:APPDATA = $smokeAppData
+          $exe = Join-Path $PWD "MemoryOptimizer.exe"
+          $proc = Start-Process -FilePath $exe -ArgumentList "--once","--tier=light","--no-elevate" -PassThru
+          if (-not $proc.WaitForExit(30000)) {
+            $proc.Kill()
+            Write-Error "Smoke test timed out after 30s"
+            exit 1
+          }
+          if ($proc.ExitCode -ne 0) {
+            Write-Error "Smoke test exited with code $($proc.ExitCode)"
+            exit 1
+          }
+          $histPath = Join-Path $smokeAppData "MemoryOptimizer\history.jsonl"
+          if (-not (Test-Path $histPath)) {
+            Write-Error "Expected history file not created: $histPath"
+            exit 1
+          }
+          $lines = @(Get-Content $histPath | Where-Object { $_.Trim() -ne "" })
+          if ($lines.Count -lt 1) {
+            Write-Error "history.jsonl is empty"
+            exit 1
+          }
+          $entry = $lines[-1] | ConvertFrom-Json
+          if ($entry.tier -ne "light" -or $entry.verdict -ne "unknown") {
+            Write-Error "Unexpected history entry: $($lines[-1])"
+            exit 1
+          }
 
       - name: 生成 SHA256 校验
         run: |
@@ -30,7 +81,7 @@ jobs:
           "$hash  MemoryOptimizer.exe" | Out-File -Encoding ascii MemoryOptimizer.exe.sha256
 
       - name: 发布 GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             MemoryOptimizer.exe

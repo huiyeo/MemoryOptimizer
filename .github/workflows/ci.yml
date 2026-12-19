@@ -9,35 +9,22 @@ jobs:
   linux-race:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - name: gofmt
-        run: |
-          unformatted=$(gofmt -l .)
-          if [ -n "$unformatted" ]; then
-            echo "gofmt required:"
-            echo "$unformatted"
-            exit 1
-          fi
-      - name: go vet (linux)
-        run: go vet ./...
-      - name: go test -race
-        run: go test -v -race -count=1 ./...
-      - name: go vet (windows/amd64)
-        env:
-          GOOS: windows
-          GOARCH: amd64
-        run: go vet ./...
+          cache: false
+      - name: Run scripts/check.sh
+        run: ./scripts/check.sh
 
   check:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache: false
       - name: 换行符转为 LF，与 gofmt 的要求一致
         run: |
           Get-ChildItem -Recurse -Include *.go | ForEach-Object {
@@ -73,20 +60,18 @@ jobs:
             Write-Error "Smoke test exited with code $($proc.ExitCode)"
             exit 1
           }
-          if (Test-Path "history.go") {
-            $histPath = Join-Path $smokeAppData "MemoryOptimizer\history.jsonl"
-            if (-not (Test-Path $histPath)) {
-              Write-Error "Expected history file not created: $histPath"
-              exit 1
-            }
-            $lines = @(Get-Content $histPath | Where-Object { $_.Trim() -ne "" })
-            if ($lines.Count -lt 1) {
-              Write-Error "history.jsonl is empty"
-              exit 1
-            }
-            $entry = $lines[-1] | ConvertFrom-Json
-            if ($entry.tier -ne "light" -or $entry.verdict -ne "unknown") {
-              Write-Error "Unexpected history entry: $($lines[-1])"
-              exit 1
-            }
+          $histPath = Join-Path $smokeAppData "MemoryOptimizer\history.jsonl"
+          if (-not (Test-Path $histPath)) {
+            Write-Error "Expected history file not created: $histPath"
+            exit 1
+          }
+          $lines = @(Get-Content $histPath | Where-Object { $_.Trim() -ne "" })
+          if ($lines.Count -lt 1) {
+            Write-Error "history.jsonl is empty"
+            exit 1
+          }
+          $entry = $lines[-1] | ConvertFrom-Json
+          if ($entry.tier -ne "light" -or $entry.verdict -ne "unknown") {
+            Write-Error "Unexpected history entry: $($lines[-1])"
+            exit 1
           }
