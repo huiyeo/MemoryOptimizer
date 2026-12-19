@@ -146,12 +146,10 @@ go build -trimpath -ldflags "-s -w -H=windowsgui" -o MemoryOptimizer.exe .
 
 ### Linux / WSL 交叉编译与测试
 
-纯 Go 逻辑单元测试（含 `-race` 竞态检测）与 Windows 交叉构建：
+运行统一门禁脚本（含 `gofmt`、`//nolint` 拦截、`go vet`、`-race` 单测与 Windows 交叉 `vet` / `test -c` / `build`）：
 
 ```bash
-go test -v -race ./...
-GOOS=windows GOARCH=amd64 go vet ./...
-GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -H=windowsgui" -o MemoryOptimizer.exe .
+./scripts/check.sh
 ```
 
 ---
@@ -166,15 +164,27 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -H=windowsgui" -o M
 ├── cleanup.go             # 清理档位、内核清理步骤编排与结果模型
 ├── memopt_windows.go      # Windows 内存快照、特权申请与并发工作集裁剪
 ├── policy.go              # 进程保护名单与并发裁剪调度
-├── smart.go               # SmartGuard 持续压力评估与 ThrashingGuard 退避
-├── tray_windows.go        # 系统托盘图标、菜单与后台调度循环
+├── smart.go               # SmartGuard 阈值缩放、趋势预测、提交告警与电源感知
+├── effect.go              # 延迟效果评估（回弹率与额外硬缺页读回判定）
+├── history.go             # 滚动 JSONL 优化历史与按日统计汇总
+├── procinfo.go            # SystemProcessInformation 缓冲区解析
+├── activity.go            # 前台活跃度追踪（闲置优先裁剪判定）
+├── leakwatch.go           # 非核心进程私有内存增长趋势与泄漏观察
+├── queue.go               # 优化请求串行排队与去重
+├── tray_windows.go        # 系统托盘图标、气泡告警、前台钩子与后台调度循环
 ├── ui_windows.go          # 原生右下角结果浮窗（Toast UI）
-├── view.go                # 界面展示文案与结果摘要格式化
+├── view.go                # 界面展示文案、气泡与结果摘要格式化
 ├── autostart_windows.go   # 计划任务 / 注册表开机自启管理
 ├── autostart_xml.go       # 计划任务 XML 模板生成
-├── icon_windows.go        # 托盘动态内存占用图标渲染
+├── icon_windows.go        # 嵌入托盘图标资源解析与加载
+├── scripts/
+│   └── check.sh           # 本地与 CI 共用的统一门禁脚本
+├── .githooks/
+│   └── pre-commit         # 提交前快速格式、禁令与测试钩子
 ├── GLOSSARY.md            # 领域术语表
 └── docs/
     ├── adr/               # 架构决策记录（ADR）
-    └── agents/            # 构建、Issue 跟踪与领域文档指南
+    ├── agents/            # 构建、Issue 跟踪与领域文档指南
+    ├── backlog.md         # 延后的待开发事项（D / E 方向）
+    └── coding-standards.md # Review 阶段判断规则
 ```
