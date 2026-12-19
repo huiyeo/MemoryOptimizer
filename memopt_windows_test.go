@@ -2,6 +2,8 @@ package main
 
 import (
 	"os"
+	"runtime"
+	"syscall"
 	"testing"
 )
 
@@ -64,8 +66,39 @@ func TestListProcessesNtIncludesSelf(t *testing.T) {
 			if p.WorkingSetBytes == 0 {
 				t.Fatalf("self process %d has zero WorkingSetBytes: %+v", selfPID, p)
 			}
+			if p.PrivateBytes == 0 {
+				t.Fatalf("self process %d has zero PrivateBytes: %+v", selfPID, p)
+			}
+			if p.CreateTime == 0 {
+				t.Fatalf("self process %d has zero CreateTime: %+v", selfPID, p)
+			}
 			return
 		}
 	}
 	t.Fatalf("self PID %d not found in %d processes", selfPID, len(procs))
+}
+
+func TestForegroundHookProcResolvableAndSafe(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	if err := procSetWinEventHook.Find(); err != nil {
+		t.Fatalf("SetWinEventHook not found: %v", err)
+	}
+	if err := procUnhookWinEvent.Find(); err != nil {
+		t.Fatalf("UnhookWinEvent not found: %v", err)
+	}
+	cb := syscall.NewCallback(foregroundEventProc)
+	hook, _, _ := procSetWinEventHook.Call(
+		eventSystemForeground,
+		eventSystemForeground,
+		0,
+		cb,
+		0,
+		0,
+		winEventOutOfContext|winEventSkipOwnProcess,
+	)
+	if hook != 0 {
+		procUnhookWinEvent.Call(hook)
+	}
 }
