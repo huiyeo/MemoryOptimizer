@@ -31,9 +31,9 @@ func TestSmartGuardDesiredTierBoundaries(t *testing.T) {
 		t.Fatalf("got (%s, %v), want (light, true)", tier, ok)
 	}
 
-	// Floor rule: avail < 1.5 GB triggers TierBalanced even when load < 85%.
+	// Floor rule on 16 GB reference RAM: avail < 1.5 GB triggers TierBalanced even when load < 85%.
 	if tier, ok := guard.DesiredTier(MemorySnapshot{
-		TotalBytes: 8 * testGB,
+		TotalBytes: 16 * testGB,
 		AvailBytes: 1200 * testMB,
 		LoadPct:    80,
 	}, false); !ok || tier != TierBalanced {
@@ -360,5 +360,54 @@ func TestSmartGuardRecordAssessmentFeedbackAndTierCap(t *testing.T) {
 	guard.Evaluate(t0.Add(110*time.Minute), normal, false)
 	if tier, ok := guard.Evaluate(t0.Add(111*time.Minute), emergency, false); !ok || tier != TierAggressive {
 		t.Fatalf("after load reset, got (%s, %v), want reset (aggressive, true)", tier, ok)
+	}
+}
+
+func TestSmartGuardScaledThresholds(t *testing.T) {
+	cfg := DefaultConfig()
+
+	// 16 GB reference RAM -> scale 1.0 (unchanged).
+	th16 := scaledThresholds(cfg, 16*testGB)
+	if th16.lightMaxAvailMB != 4096 || th16.balancedMaxAvailMB != 2048 || th16.balancedFloorAvailMB != 1536 || th16.aggressiveMaxAvailMB != 1024 {
+		t.Fatalf("16GB scaled thresholds = %+v, want reference defaults", th16)
+	}
+
+	// 64 GB -> scale 2.0.
+	guard := NewSmartGuard(cfg)
+	th64 := scaledThresholds(cfg, 64*testGB)
+	if th64.lightMaxAvailMB != 8192 {
+		t.Fatalf("64GB lightMaxAvailMB = %d, want 8192", th64.lightMaxAvailMB)
+	}
+	if _, ok := guard.DesiredTier(MemorySnapshot{TotalBytes: 64 * testGB, AvailBytes: 15 * testGB, LoadPct: 76}, false); ok {
+		t.Fatalf("64GB @ 15GB avail must not trigger")
+	}
+	if tier, ok := guard.DesiredTier(MemorySnapshot{TotalBytes: 64 * testGB, AvailBytes: 7 * testGB, LoadPct: 76}, false); !ok || tier != TierLight {
+		t.Fatalf("64GB @ 7GB avail got (%s, %v), want (light, true)", tier, ok)
+	}
+
+	// 8 GB -> scale ~0.707, BalancedFloorAvailMB ~1086.
+	if tier, ok := guard.DesiredTier(MemorySnapshot{TotalBytes: 8 * testGB, AvailBytes: 1200 * testMB, LoadPct: 80}, false); !ok || tier != TierLight {
+		t.Fatalf("8GB auto @ 1200MB got (%s, %v), want (light, true)", tier, ok)
+	}
+	if tier, ok := guard.DesiredTier(MemorySnapshot{TotalBytes: 8 * testGB, AvailBytes: 1000 * testMB, LoadPct: 80}, false); !ok || tier != TierBalanced {
+		t.Fatalf("8GB auto @ 1000MB got (%s, %v), want (balanced, true)", tier, ok)
+	}
+
+	// Fixed mode preserves unscaled MB thresholds.
+	fixedCfg := DefaultConfig()
+	fixedCfg.ThresholdMode = thresholdModeFixed
+	fixedGuard := NewSmartGuard(fixedCfg)
+	if tier, ok := fixedGuard.DesiredTier(MemorySnapshot{TotalBytes: 8 * testGB, AvailBytes: 1200 * testMB, LoadPct: 80}, false); !ok || tier != TierBalanced {
+		t.Fatalf("8GB fixed @ 1200MB got (%s, %v), want (balanced, true)", tier, ok)
+	}
+
+	// Extreme RAM sizes clamp to [0.5, 2.5].
+	thSmall := scaledThresholds(cfg, 2*testGB)
+	if thSmall.lightMaxAvailMB != 2048 {
+		t.Fatalf("2GB clamped lightMaxAvailMB = %d, want 2048 (0.5x)", thSmall.lightMaxAvailMB)
+	}
+	thHuge := scaledThresholds(cfg, 256*testGB)
+	if thHuge.lightMaxAvailMB != 10240 {
+		t.Fatalf("256GB clamped lightMaxAvailMB = %d, want 10240 (2.5x)", thHuge.lightMaxAvailMB)
 	}
 }

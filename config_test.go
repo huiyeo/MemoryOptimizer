@@ -197,3 +197,27 @@ func TestConfigIdleTrimMinSecNormalize(t *testing.T) {
 		t.Fatalf("huge idle_trim_min_sec = (%d, %v), want (86400, nil)", cfgBig.IdleTrimMinSec, err)
 	}
 }
+
+func TestConfigThresholdModeNormalize(t *testing.T) {
+	if def := DefaultConfig(); def.ThresholdMode != thresholdModeAuto {
+		t.Fatalf("default ThresholdMode = %q, want auto", def.ThresholdMode)
+	}
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{`{"threshold_mode": "fixed"}`, thresholdModeFixed},
+		{`{"threshold_mode": "FIXED"}`, thresholdModeFixed},
+		{`{"threshold_mode": "bogus"}`, thresholdModeAuto},
+		{`{}`, thresholdModeAuto},
+	} {
+		p := filepath.Join(t.TempDir(), "cfg.json")
+		if err := os.WriteFile(p, []byte(tc.raw), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig(p)
+		if err != nil || cfg.ThresholdMode != tc.want {
+			t.Fatalf("%s -> (%q, %v), want (%q, nil)", tc.raw, cfg.ThresholdMode, err, tc.want)
+		}
+	}
+}

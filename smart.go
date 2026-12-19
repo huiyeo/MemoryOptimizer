@@ -2,9 +2,54 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"time"
 	"unicode/utf8"
 )
+
+const (
+	referenceRAMBytes uint64 = 16 * 1024 * 1024 * 1024
+	thresholdScaleMin        = 0.5
+	thresholdScaleMax        = 2.5
+)
+
+type thresholdSet struct {
+	lightMaxAvailMB      uint64
+	balancedMaxAvailMB   uint64
+	balancedFloorAvailMB uint64
+	aggressiveMaxAvailMB uint64
+}
+
+func scaleMB(base uint64, factor float64) uint64 {
+	v := math.Round(float64(base) * factor)
+	if v < 1 {
+		return 1
+	}
+	return uint64(v)
+}
+
+func scaledThresholds(cfg Config, totalBytes uint64) thresholdSet {
+	if cfg.ThresholdMode == thresholdModeFixed || totalBytes == 0 {
+		return thresholdSet{
+			lightMaxAvailMB:      cfg.LightMaxAvailMB,
+			balancedMaxAvailMB:   cfg.BalancedMaxAvailMB,
+			balancedFloorAvailMB: cfg.BalancedFloorAvailMB,
+			aggressiveMaxAvailMB: cfg.AggressiveMaxAvailMB,
+		}
+	}
+	scale := math.Sqrt(float64(totalBytes) / float64(referenceRAMBytes))
+	if scale < thresholdScaleMin {
+		scale = thresholdScaleMin
+	} else if scale > thresholdScaleMax {
+		scale = thresholdScaleMax
+	}
+	return thresholdSet{
+		lightMaxAvailMB:      scaleMB(cfg.LightMaxAvailMB, scale),
+		balancedMaxAvailMB:   scaleMB(cfg.BalancedMaxAvailMB, scale),
+		balancedFloorAvailMB: scaleMB(cfg.BalancedFloorAvailMB, scale),
+		aggressiveMaxAvailMB: scaleMB(cfg.AggressiveMaxAvailMB, scale),
+	}
+}
 
 // CommitLevel classifies instantaneous commit-charge alert severity.
 type CommitLevel uint8
@@ -52,8 +97,9 @@ func (g *SmartGuard) DesiredTier(snap MemorySnapshot, fullscreen bool) (CleanupT
 		return TierLight, false
 	}
 	availMB := snap.AvailBytes / (1024 * 1024)
+	th := scaledThresholds(g.cfg, snap.TotalBytes)
 
-	if snap.LoadPct >= g.cfg.AggressiveLoadPct && availMB < g.cfg.AggressiveMaxAvailMB {
+	if snap.LoadPct >= g.cfg.AggressiveLoadPct && availMB < th.aggressiveMaxAvailMB {
 		if fullscreen && g.cfg.RespectFullscreen {
 			// Emergency gentle fallback while keeping fullscreen experiences smooth.
 			return TierLight, true
@@ -65,11 +111,11 @@ func (g *SmartGuard) DesiredTier(snap MemorySnapshot, fullscreen bool) (CleanupT
 		return TierLight, false
 	}
 
-	if (snap.LoadPct >= g.cfg.BalancedLoadPct && availMB < g.cfg.BalancedMaxAvailMB) || availMB < g.cfg.BalancedFloorAvailMB {
+	if (snap.LoadPct >= g.cfg.BalancedLoadPct && availMB < th.balancedMaxAvailMB) || availMB < th.balancedFloorAvailMB {
 		return TierBalanced, true
 	}
 
-	if snap.LoadPct >= g.cfg.LightLoadPct && availMB < g.cfg.LightMaxAvailMB {
+	if snap.LoadPct >= g.cfg.LightLoadPct && availMB < th.lightMaxAvailMB {
 		return TierLight, true
 	}
 

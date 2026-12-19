@@ -4,6 +4,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
+)
+
+const (
+	thresholdModeAuto  = "auto"
+	thresholdModeFixed = "fixed"
 )
 
 // Config holds SmartGuard, ThrashingGuard, and ProcessGuardList settings persisted as JSON.
@@ -11,6 +17,7 @@ type Config struct {
 	SmartEnabled           bool     `json:"smart_enabled"`
 	SampleIntervalSec      int      `json:"sample_interval_sec"`
 	SustainSamples         int      `json:"sustain_samples"`
+	ThresholdMode          string   `json:"threshold_mode"`
 	LightLoadPct           uint32   `json:"light_load_pct"`
 	LightMaxAvailMB        uint64   `json:"light_max_avail_mb"`
 	BalancedLoadPct        uint32   `json:"balanced_load_pct"`
@@ -52,6 +59,7 @@ func DefaultConfig() Config {
 		SmartEnabled:           true,
 		SampleIntervalSec:      5,
 		SustainSamples:         3,
+		ThresholdMode:          thresholdModeAuto,
 		LightLoadPct:           75,
 		LightMaxAvailMB:        4096,
 		BalancedLoadPct:        85,
@@ -96,6 +104,11 @@ func (c Config) Normalize() Config {
 	}
 	if c.SustainSamples < 1 {
 		c.SustainSamples = def.SustainSamples
+	}
+	if strings.ToLower(strings.TrimSpace(c.ThresholdMode)) == thresholdModeFixed {
+		c.ThresholdMode = thresholdModeFixed
+	} else {
+		c.ThresholdMode = thresholdModeAuto
 	}
 	if c.LightLoadPct == 0 || c.LightLoadPct > 100 {
 		c.LightLoadPct = def.LightLoadPct
