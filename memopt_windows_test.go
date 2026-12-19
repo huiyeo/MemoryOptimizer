@@ -42,3 +42,10 @@ func TestSystemDiskSafeGuardRespectsDisabledThreshold(t *testing.T) {
 		t.Fatalf("unexpected all-zero valid kernel memory list stats: %+v", stats)
 	}
 }
+
+func TestQueryPagingCountersValid(t *testing.T) {
+	c := queryPagingCounters()
+	if !c.Valid {
+		t.Fatalf("queryPagingCounters returned Valid=false")
+	}
+}

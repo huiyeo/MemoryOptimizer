@@ -25,8 +25,3 @@
 - **做什么**：为 Release 构建的 `MemoryOptimizer.exe` 添加代码签名，并提交至 `winget` / `scoop` 清单。
 - **为什么**：工具调用 `NtSetSystemInformation` 并跨进程打开句柄，未签名二进制容易触发 Defender / SmartScreen 误报；包管理器可简化安装与升级。
 - **涉及模块**：`.github/workflows/release.yml`、外部签名证书与包管理器清单仓库。
-
-### E2 CI 增加 Windows 冒烟测试
-- **做什么**：在 `.github/workflows/ci.yml` 的 `windows-latest` 任务中追加一步实际运行 `MemoryOptimizer.exe --once --no-elevate`，断言进程能够正常退出且无崩溃。
-- **为什么**：现有 CI 仅执行构建与单测，缺少真实 Windows GUI 子系统启动与退出的端到端冒烟验证。
-- **涉及模块**：`.github/workflows/ci.yml`。
