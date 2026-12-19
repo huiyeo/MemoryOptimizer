@@ -70,9 +70,15 @@ const (
 	settleDelay = 150 * time.Millisecond
 
 	systemPerformanceInformation = 2
+	systemProcessInformation     = 5
 	statusInfoLengthMismatch     = 0xC0000004
 	perfInfoBufferSize           = 1024
 	perfInfoMaxBufferSize        = 4096
+
+	procInfoInitialBuffer = 512 << 10
+	procInfoBufferSlack   = 64 << 10
+	procInfoMaxAttempts   = 5
+	procInfoMaxBuffer     = 64 << 20
 )
 
 type memoryStatusEx struct {
@@ -442,7 +448,55 @@ func isFullscreenOrBusy() bool {
 	return isForegroundBorderlessFullscreen()
 }
 
+func listProcessesNt() ([]ProcessInfo, bool) {
+	if procNtQuerySystemInformation.Find() != nil {
+		return nil, false
+	}
+	size := uintptr(procInfoInitialBuffer)
+	for attempt := 0; attempt < procInfoMaxAttempts; attempt++ {
+		if size > procInfoMaxBuffer {
+			return nil, false
+		}
+		buf := make([]byte, size)
+		var retLen uint32
+		status, _, _ := procNtQuerySystemInformation.Call(
+			systemProcessInformation,
+			uintptr(unsafe.Pointer(&buf[0])),
+			size,
+			uintptr(unsafe.Pointer(&retLen)),
+		)
+		if status == 0 {
+			used := len(buf)
+			if retLen > 0 && int(retLen) < used {
+				used = int(retLen)
+			}
+			procs := parseProcessBuffer(buf[:used], uintptr(unsafe.Pointer(&buf[0])))
+			if len(procs) == 0 {
+				return nil, false
+			}
+			return procs, true
+		}
+		if status == statusInfoLengthMismatch {
+			nextSize := size * 2
+			if uintptr(retLen) > size {
+				nextSize = uintptr(retLen) + procInfoBufferSlack
+			}
+			size = nextSize
+			continue
+		}
+		return nil, false
+	}
+	return nil, false
+}
+
 func listProcesses() []ProcessInfo {
+	if procs, ok := listProcessesNt(); ok && len(procs) > 0 {
+		return procs
+	}
+	return listProcessesToolhelp()
+}
+
+func listProcessesToolhelp() []ProcessInfo {
 	snap, _, _ := procCreateToolhelp32Snapshot.Call(th32csSnapProcess, 0)
 	if snap == 0 || snap == ^uintptr(0) {
 		return nil

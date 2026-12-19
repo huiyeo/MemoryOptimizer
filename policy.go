@@ -1,6 +1,8 @@
 package main
 
 import (
+	"cmp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -80,6 +82,9 @@ type ProcessInfo struct {
 	PID             uint32
 	Name            string
 	WorkingSetBytes uint64
+	PrivateBytes    uint64 // PagefileUsage = private commit bytes
+	HardFaults      uint32
+	CreateTime      int64 // paired with PID to detect PID reuse
 }
 
 // coreProtectedProcesses cannot be overridden by user configuration.
@@ -217,6 +222,10 @@ func TrimProcessesConcurrently(procs []ProcessInfo, opts TrimOptions, trimOne fu
 	if len(eligible) == 0 || trimOne == nil {
 		return 0, skipped
 	}
+
+	slices.SortFunc(eligible, func(a, b ProcessInfo) int {
+		return cmp.Compare(b.WorkingSetBytes, a.WorkingSetBytes)
+	})
 
 	workers := clampWorkers(opts.Workers)
 	if workers > len(eligible) {

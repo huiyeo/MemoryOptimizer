@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 func TestEnableTokenPrivilegeRejectsUnknownName(t *testing.T) {
 	// 特权名不是合法的 UTF-16 字符串时，必须在名字解析处返回 false，而不是继续调用令牌 API。
@@ -48,4 +51,21 @@ func TestQueryPagingCountersValid(t *testing.T) {
 	if !c.Valid {
 		t.Fatalf("queryPagingCounters returned Valid=false")
 	}
+}
+
+func TestListProcessesNtIncludesSelf(t *testing.T) {
+	procs, ok := listProcessesNt()
+	if !ok || len(procs) == 0 {
+		t.Fatalf("listProcessesNt returned ok=%v len=%d, want non-empty", ok, len(procs))
+	}
+	selfPID := uint32(os.Getpid())
+	for _, p := range procs {
+		if p.PID == selfPID {
+			if p.WorkingSetBytes == 0 {
+				t.Fatalf("self process %d has zero WorkingSetBytes: %+v", selfPID, p)
+			}
+			return
+		}
+	}
+	t.Fatalf("self PID %d not found in %d processes", selfPID, len(procs))
 }

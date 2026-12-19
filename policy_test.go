@@ -217,3 +217,24 @@ func TestSingleCallbackPassesThresholdOnlyForNonAggressive(t *testing.T) {
 		t.Fatalf("aggressive seen=%v trim/skip=%d/%d, want minWS=0 and 2/1", seenAgg, trimAgg, skipAgg)
 	}
 }
+
+func TestTrimProcessesConcurrentlyOrdersByWorkingSetDesc(t *testing.T) {
+	procs := []ProcessInfo{
+		{PID: 10, Name: "small.exe", WorkingSetBytes: 20 * 1024 * 1024},
+		{PID: 20, Name: "huge.exe", WorkingSetBytes: 500 * 1024 * 1024},
+		{PID: 30, Name: "mid.exe", WorkingSetBytes: 120 * 1024 * 1024},
+	}
+	var order []uint32
+	TrimProcessesConcurrently(procs, TrimOptions{
+		Tier:    TierBalanced,
+		Trigger: TriggerManual,
+		Workers: 1,
+		Guard:   NewProcessGuardList(nil),
+	}, func(pid uint32, minWS uint64) (bool, bool) {
+		order = append(order, pid)
+		return true, false
+	})
+	if len(order) != 3 || order[0] != 20 || order[1] != 30 || order[2] != 10 {
+		t.Fatalf("trim order = %v, want [20 30 10]", order)
+	}
+}
