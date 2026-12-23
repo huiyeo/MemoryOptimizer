@@ -577,3 +577,43 @@ func TestSmartGuardPowerAwareness(t *testing.T) {
 		t.Fatalf("RespectBattery=false saver emergency got (%s, %v), want (aggressive, true)", tier, ok)
 	}
 }
+
+func TestSmartGuardLowYieldDefaultBoundary(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.SustainSamples = 1
+	guard := NewSmartGuard(cfg)
+
+	now := time.Date(2026, 12, 22, 11, 0, 0, 0, time.UTC)
+	high := MemorySnapshot{TotalBytes: 16 * testGB, AvailBytes: 3 * testGB, LoadPct: 80}
+
+	// 100 MB freed with 1% drop is below LowYieldMinFreedMB (128) and LowYieldMinDropPct (2) -> 15m backoff.
+	guard.RecordResult(now, OptimizeResult{
+		Tier:       TierLight,
+		Trigger:    TriggerAuto,
+		Before:     MemorySnapshot{LoadPct: 80},
+		After:      MemorySnapshot{LoadPct: 79},
+		FreedBytes: 100 * testMB,
+	})
+	if _, ok := guard.Evaluate(now.Add(14*time.Minute), high, EvalContext{}); ok {
+		t.Fatalf("expected 15m backoff for 100MB/1%% low-yield run under default config")
+	}
+	if _, ok := guard.Evaluate(now.Add(15*time.Minute), high, EvalContext{}); !ok {
+		t.Fatalf("expected trigger after 15m backoff")
+	}
+
+	// 128 MB freed with 1% drop meets LowYieldMinFreedMB -> no backoff (5m base cooldown).
+	t2 := now.Add(15 * time.Minute)
+	guard.RecordResult(t2, OptimizeResult{
+		Tier:       TierLight,
+		Trigger:    TriggerAuto,
+		Before:     MemorySnapshot{LoadPct: 80},
+		After:      MemorySnapshot{LoadPct: 79},
+		FreedBytes: 128 * testMB,
+	})
+	if _, ok := guard.Evaluate(t2.Add(4*time.Minute), high, EvalContext{}); ok {
+		t.Fatalf("expected 5m base cooldown at +4m")
+	}
+	if _, ok := guard.Evaluate(t2.Add(5*time.Minute), high, EvalContext{}); !ok {
+		t.Fatalf("expected no backoff (trigger at 5m) for 128MB freed under default config")
+	}
+}

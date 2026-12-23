@@ -70,7 +70,7 @@ UI 徽标，条件为 `KernelOutcome == KernelCleaned`。部分成功仍显示�
 
 ## 有害清理
 
-复测窗口内扣除基线速率后的额外硬缺页读回字节数达到 `FreedBytes` 的 `harmful_refault_pct` 比例时，判定该次清理为 `harmful`。
+复测窗口内`回弹`比例达到 `15%`（`harmfulMinReboundPct`）且扣除基线速率后的额外硬缺页读回字节数达到 `FreedBytes` 的 `harmful_refault_pct` 比例时，判定该次清理为 `harmful`（避免并发磁盘 I/O 在低`回弹`时误触，见 ADR-0011）。
 
 ## 档位上限（tierCap）
 

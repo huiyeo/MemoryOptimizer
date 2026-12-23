@@ -17,6 +17,10 @@ func TestConfigLoadMissingReturnsDefaults(t *testing.T) {
 	if def.TrimWorkers != 8 {
 		t.Fatalf("DefaultConfig().TrimWorkers = %d, want 8", def.TrimWorkers)
 	}
+	if def.TrendWindowSamples != 10 || def.TrendHorizonSec != 15 || def.LowYieldMinFreedMB != 128 {
+		t.Fatalf("DefaultConfig() calibrated fields = window:%d horizon:%d lowYield:%d, want 10/15/128",
+			def.TrendWindowSamples, def.TrendHorizonSec, def.LowYieldMinFreedMB)
+	}
 	if !cfg.SmartEnabled || cfg.SampleIntervalSec != def.SampleIntervalSec || cfg.TrimWorkers != def.TrimWorkers {
 		t.Fatalf("loaded = %+v, want %+v", cfg, def)
 	}
@@ -231,8 +235,20 @@ func TestConfigTrendNormalize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.TrendWindowSamples != 6 || cfg.TrendHorizonSec != 300 {
-		t.Fatalf("trend normalize got window=%d horizon=%d, want 6/300", cfg.TrendWindowSamples, cfg.TrendHorizonSec)
+	if cfg.TrendWindowSamples != 10 || cfg.TrendHorizonSec != 300 {
+		t.Fatalf("trend normalize got window=%d horizon=%d, want 10/300", cfg.TrendWindowSamples, cfg.TrendHorizonSec)
+	}
+
+	pLow := filepath.Join(t.TempDir(), "trend-low.json")
+	if err := os.WriteFile(pLow, []byte(`{"trend_horizon_sec": 1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfgLow, err := LoadConfig(pLow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfgLow.TrendHorizonSec != 15 {
+		t.Fatalf("low trend_horizon_sec normalized to %d, want 15", cfgLow.TrendHorizonSec)
 	}
 }
 
