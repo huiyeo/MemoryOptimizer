@@ -80,17 +80,62 @@ func TestAssessEffectVerdicts(t *testing.T) {
 		t.Fatalf("rebounded = %+v, want verdict=rebounded rebound>=%d", rebounded, cfg.ReboundPct)
 	}
 
-	// Harmful: extra hard-fault bytes >= 50% of FreedBytes (512 MB = 131072 4KB pages).
+	// Harmful: extra hard-fault bytes >= 50% of FreedBytes (512 MB = 131072 4KB pages)
+	// paired with meaningful rebound (>= harmfulMinReboundPct).
 	harmful := assessEffect(EffectObservation{
 		Result:            baseResult,
 		BaselineFaultRate: 0,
-		Later:             MemorySnapshot{TotalBytes: 16 * testGB, AvailBytes: 2900 * testMB},
+		Later:             MemorySnapshot{TotalBytes: 16 * testGB, AvailBytes: 2500 * testMB},
 		LaterPaging:       PagingCounters{Valid: true, HardFaultPages: 1000 + 131072},
 		Elapsed:           60 * time.Second,
 		PageSize:          4096,
 	}, cfg)
 	if harmful.Verdict != EffectHarmful || harmful.ExtraHardFaultBytes != 512*testMB {
 		t.Fatalf("harmful = %+v, want verdict=harmful extra=%d", harmful, 512*testMB)
+	}
+
+	// Concurrent disk I/O with zero rebound must not be flagged as Harmful, while still
+	// recording ExtraHardFaultBytes for telemetry.
+	concurrentIO := assessEffect(EffectObservation{
+		Result:            baseResult,
+		BaselineFaultRate: 0,
+		Later:             MemorySnapshot{TotalBytes: 16 * testGB, AvailBytes: 3500 * testMB},
+		LaterPaging:       PagingCounters{Valid: true, HardFaultPages: 1000 + 262144},
+		Elapsed:           60 * time.Second,
+		PageSize:          4096,
+	}, cfg)
+	if concurrentIO.Verdict != EffectUseful || concurrentIO.ReboundPct != 0 || concurrentIO.ExtraHardFaultBytes != 1024*testMB {
+		t.Fatalf("concurrentIO = %+v, want verdict=useful rebound=0 extra=%d", concurrentIO, 1024*testMB)
+	}
+
+	// Boundary around harmfulMinReboundPct (15%): 14% -> Useful, 15% -> Harmful.
+	boundaryBase := OptimizeResult{
+		Before:      MemorySnapshot{TotalBytes: 16 * testGB, AvailBytes: 2000 * testMB},
+		After:       MemorySnapshot{TotalBytes: 16 * testGB, AvailBytes: 2100 * testMB},
+		FreedBytes:  100 * testMB,
+		PagingAfter: PagingCounters{Valid: true, HardFaultPages: 1000},
+	}
+	belowGate := assessEffect(EffectObservation{
+		Result:            boundaryBase,
+		BaselineFaultRate: 0,
+		Later:             MemorySnapshot{TotalBytes: 16 * testGB, AvailBytes: 2086 * testMB},
+		LaterPaging:       PagingCounters{Valid: true, HardFaultPages: 1000 + 12800},
+		Elapsed:           60 * time.Second,
+		PageSize:          4096,
+	}, cfg)
+	if belowGate.Verdict != EffectUseful || belowGate.ReboundPct != 14 {
+		t.Fatalf("belowGate = %+v, want verdict=useful rebound=14", belowGate)
+	}
+	atGate := assessEffect(EffectObservation{
+		Result:            boundaryBase,
+		BaselineFaultRate: 0,
+		Later:             MemorySnapshot{TotalBytes: 16 * testGB, AvailBytes: 2085 * testMB},
+		LaterPaging:       PagingCounters{Valid: true, HardFaultPages: 1000 + 12800},
+		Elapsed:           60 * time.Second,
+		PageSize:          4096,
+	}, cfg)
+	if atGate.Verdict != EffectHarmful || atGate.ReboundPct != 15 {
+		t.Fatalf("atGate = %+v, want verdict=harmful rebound=15", atGate)
 	}
 
 	// Missing baseline must never classify as Harmful even with huge fault delta.
@@ -131,11 +176,11 @@ func TestAssessEffectHandlesUint32CounterWrap(t *testing.T) {
 		FreedBytes:  100 * testMB,
 		PagingAfter: PagingCounters{Valid: true, HardFaultPages: math.MaxUint32 - 99},
 	}
-	// 12800 pages * 4096 = 50 MB == 50% of 100 MB -> Harmful.
+	// 12800 pages * 4096 = 50 MB == 50% of 100 MB, with 50% rebound -> Harmful.
 	got := assessEffect(EffectObservation{
 		Result:            res,
 		BaselineFaultRate: 0,
-		Later:             MemorySnapshot{TotalBytes: 16 * testGB, AvailBytes: 2100 * testMB},
+		Later:             MemorySnapshot{TotalBytes: 16 * testGB, AvailBytes: 2050 * testMB},
 		LaterPaging:       PagingCounters{Valid: true, HardFaultPages: 12700},
 		Elapsed:           60 * time.Second,
 		PageSize:          4096,

@@ -13,6 +13,9 @@ const (
 
 	effectMinFreedBytes int64  = 1024 * 1024
 	defaultPageSize     uint64 = 4096
+	// System-wide PageReadCount includes concurrent disk I/O; require positive rebound
+	// before flagging a cleanup as harmful (ADR-0011).
+	harmfulMinReboundPct uint32 = 15
 )
 
 // EffectVerdict classifies the delayed outcome of one optimization run.
@@ -126,7 +129,7 @@ func assessEffect(obs EffectObservation, cfg Config) EffectAssessment {
 	}
 
 	if obs.Result.FreedBytes >= effectMinFreedBytes {
-		if countersReady {
+		if countersReady && reboundPct >= harmfulMinReboundPct {
 			harmfulThreshold := (uint64(obs.Result.FreedBytes) * uint64(norm.HarmfulRefaultPct)) / 100
 			if extraFaultBytes >= harmfulThreshold {
 				a.Verdict = EffectHarmful
